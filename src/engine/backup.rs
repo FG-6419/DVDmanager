@@ -1291,6 +1291,7 @@ fn run_many_inner(mut reqs: Vec<BackupRequest>, tx: &Sender<BackupMsg>, cancel: 
 
 /// Einstieg für den Arbeits-Thread bei mehreren Ausgaben (Einzeldateien).
 pub fn run_many(reqs: Vec<BackupRequest>, tx: Sender<BackupMsg>, cancel: Arc<AtomicBool>) {
+    let _fg = crate::dvd::source::ForegroundRead::start();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_many_inner(reqs, &tx, &cancel)));
     let msg = match res {
         Ok(Ok(s)) => BackupMsg::Done(s),
@@ -1303,6 +1304,8 @@ pub fn run_many(reqs: Vec<BackupRequest>, tx: Sender<BackupMsg>, cancel: Arc<Ato
 
 /// Einstieg für den Arbeits-Thread.
 pub fn run(req: BackupRequest, tx: Sender<BackupMsg>, cancel: Arc<AtomicBool>) {
+    // Vorfahrt vor Lautstärkeverlauf und Standbildern im Hintergrund (DVD-Laufwerk)
+    let _fg = crate::dvd::source::ForegroundRead::start();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_inner(&req, &tx, &cancel)));
     let msg = match res {
         Ok(Ok(s)) => BackupMsg::Done(s),

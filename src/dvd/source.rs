@@ -220,6 +220,42 @@ impl Source {
     }
 }
 
+/// Laufende Exporte. Solange einer läuft, warten Hintergrund-Leser (Lautstärkeverlauf,
+/// Standbilder der Zeitleiste): Liest beides zugleich von einem DVD-Laufwerk, springt der
+/// Lesekopf ständig hin und her, und der Export wird bis zu zehnmal langsamer.
+static FOREGROUND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Hält, solange es lebt, Hintergrund-Leser an (siehe `yield_to_foreground`).
+pub struct ForegroundRead(());
+
+impl ForegroundRead {
+    pub fn start() -> Self {
+        FOREGROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for ForegroundRead {
+    fn drop(&mut self) {
+        FOREGROUND.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Für Hintergrund-Leser: wartet, solange ein Export läuft. `cancelled` wird dabei
+/// regelmäßig gefragt; liefert false, wenn abgebrochen wurde.
+pub fn yield_to_foreground(cancelled: &mut dyn FnMut() -> bool) -> bool {
+    if FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return true;
+    }
+    while FOREGROUND.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        if cancelled() {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    !cancelled()
+}
+
 /// Öffnet eine Datei so, dass andere sie lesen und beschreiben, aber nicht löschen,
 /// umbenennen oder verschieben können, solange der Griff offen ist.
 pub fn lock_file(path: &Path) -> Option<File> {

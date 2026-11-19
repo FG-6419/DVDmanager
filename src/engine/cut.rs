@@ -350,6 +350,37 @@ pub enum StreamEvent<'a> {
     Skipped(u64),
 }
 
+/// Sucht in der VOBU-Adresstabelle (Bereich `first..=last` einer Zelle) die VOBU, in der
+/// die Zeit `ms` (ab Zellanfang) liegt, und liefert den Anfang der VOBU davor. Liest dafür
+/// nur wenige Navigationspakete (Binärsuche). None, wenn sich nichts sicher finden lässt.
+fn vobu_before(reader: &mut crate::dvd::source::SpaceReader, admap: &[u32], first: u32, last: u32, ms: u64) -> Option<u32> {
+    let a = admap.partition_point(|x| *x < first);
+    let b = admap.partition_point(|x| *x <= last);
+    let list = admap.get(a..b)?;
+    if list.len() < 3 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    let mut time_of = |k: usize| -> Option<u64> {
+        reader.read(u64::from(list[k]), 1, &mut buf).ok()?;
+        if buf.len() < SECTOR || !is_nav(&buf[..SECTOR]) {
+            return None;
+        }
+        Some(Nav::cell_elapsed_ms(&buf[..SECTOR]))
+    };
+    // Letzte VOBU, die spätestens bei `ms` beginnt
+    let (mut lo, mut hi) = (0usize, list.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if time_of(mid)? <= ms {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(list[lo.saturating_sub(1)])
+}
+
 /// Liefert alle VOBUs eines Eintrags in Abspielreihenfolge, schon geschnitten. Der Ton
 /// beginnt und endet dabei mit vollständigen Rahmen (siehe `splice`).
 /// `declick`: Ton am Anfang und Ende ganz kurz ein- bzw. ausblenden (`DECLICK_MS`).
@@ -450,8 +481,21 @@ fn entry_stream_raw<'a>(
         extents.sort_by_key(|c| c.start);
         let mut cell_start = true;
         for ext in extents {
-            let reader = disc.source.reader(Space::title(t.vts))?;
-            let mut vr = VobuReader::new(reader, u64::from(ext.start), u64::from(ext.last) + 1);
+            let mut reader = disc.source.reader(Space::title(t.vts))?;
+            // Liegt der Schnittanfang weit in der Zelle, gleich zur VOBU davor springen statt
+            // alles davor zu lesen (auf einem DVD-Laufwerk kostet das Minuten). Eine VOBU vor
+            // der gesuchten bleibt, weil der bildgenaue Schnitt sie braucht.
+            let mut from = u64::from(ext.start);
+            if cut_in > cell_base && !src_cell.interleaved {
+                if let Some(at) = vobu_before(&mut reader, &v.admap, ext.start, ext.last, cut_in - cell_base) {
+                    if u64::from(at) > from {
+                        sink(StreamEvent::Skipped(u64::from(at) - from))?;
+                        from = u64::from(at);
+                        prev = None;
+                    }
+                }
+            }
+            let mut vr = VobuReader::new(reader, from, u64::from(ext.last) + 1);
             while let Some((start, data)) = vr.next()? {
                 let in_sectors = (data.len() / SECTOR) as u64;
                 let t0 = cell_base + Nav::cell_elapsed_ms(&data);

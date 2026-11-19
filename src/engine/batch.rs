@@ -235,6 +235,7 @@ fn worker(items: Arc<Mutex<Vec<BatchItem>>>, stop: Arc<AtomicBool>, cancel: Arc<
 const CANCELLED: &str = "__abgebrochen__";
 
 fn run_item(job: &BatchItem, cancel: &Arc<AtomicBool>, update: &dyn Fn(&dyn Fn(&mut BatchItem))) -> Res<BackupSummary> {
+    let _fg = crate::dvd::source::ForegroundRead::start();
     // Öffnen und kurz analysieren; das zählt als die ersten 5 %.
     let paths: Vec<PathBuf> = std::iter::once(job.source.clone()).chain(job.more_sources.iter().cloned()).collect();
     let source = crate::engine::import::open_sources(&paths, &mut |_, _| !cancel.load(Ordering::Relaxed))?;

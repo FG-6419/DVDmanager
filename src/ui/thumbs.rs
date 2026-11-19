@@ -134,6 +134,8 @@ impl Thumbs {
         let (res_tx, rx) = channel();
         std::thread::spawn(move || {
             for req in req_rx.iter() {
+                // Läuft ein Export, erst danach weiter (DVD-Laufwerk nicht teilen)
+                discslim::dvd::source::yield_to_foreground(&mut || false);
                 if let Some(img) = grab_frame(req.source, req.segments, req.key.3 as f64, Duration::from_secs(6)) {
                     if res_tx.send((req.key, img)).is_err() {
                         return;
@@ -221,6 +223,8 @@ impl StripThumbs {
                 let s = g.srcs.iter().find(|s| s.0 == key.0).expect("Quelle geprüft");
                 (key, s.1.clone(), s.2.clone())
             };
+            // Läuft ein Export, erst danach weiter (DVD-Laufwerk nicht teilen)
+            discslim::dvd::source::yield_to_foreground(&mut || false);
             let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preview::still(&source, &segments, key.1 as f64, key.2)))
                 .ok()
                 .flatten()

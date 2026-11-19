@@ -2,6 +2,12 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.055 · 2026-11-19 13:45
+
+- Schnellerer Export von DVD-Laufwerk (und überhaupt bei Schnitten):
+  - Liegt der Schnittanfang mitten in einer langen Zelle, sucht der Export die Stelle jetzt über die VOBU-Adresstabelle mit wenigen Lesezugriffen und beginnt dort. Bisher las er die Zelle ab ihrem Anfang durch und verwarf alles bis zum Schnitt; bei einem Schnitt nach 50 Minuten waren das fast 2 GB, auf einem DVD-Laufwerk mehrere Minuten. Gemessen: ein Abschnitt von zehn Minuten in 26 statt 53 Sekunden, mit voller Laufwerksgeschwindigkeit ab der ersten Sekunde.
+  - Während ein Export (oder die Warteschlange) läuft, warten Lautstärkeverlauf und Standbilder der Zeitleiste und lesen erst danach weiter. Liefen sie gleichzeitig, sprang der Lesekopf ständig hin und her; gemessen fiel der Export dabei von 26 auf 2,4 MB/s.
+
 ## 1.0.054 · 2026-11-19 12:42
 
 - Klick auf die Zeitleiste während der Wiedergabe: Das Bild zitterte kurz zurück und vor. Beim Drücken sprang die Vorschau zum Schlüsselbild vor der Stelle und lief von dort an, beim Loslassen sprang sie ein zweites Mal an dieselbe Stelle, inzwischen aber schon um die Klickdauer weitergelaufen. Jetzt springt sie bei laufender Wiedergabe gleich beim Drücken bildgenau und beim Loslassen nicht noch einmal. Gilt für die schmale und die zoombare Zeitleiste; angehalten bleibt alles wie bisher.

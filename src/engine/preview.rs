@@ -303,12 +303,18 @@ pub fn audio_peaks(source: &Source, segments: &[Segment], track: &TrackChoice, p
     let mut dirty_from = usize::MAX;
     let mut chunks: Vec<(f64, Vec<i16>)> = Vec::new();
     let mut last_report = std::time::Instant::now();
+    let mut last_done = 0.0f64;
     let per_sample = 1000.0 / 48_000.0;
     for (si, seg) in segments.iter().enumerate() {
         let Ok(reader) = source.reader(seg.space) else { continue };
         let mut vr = VobuReader::new(reader, u64::from(seg.first), u64::from(seg.last) + 1);
         dec.flush();
         while let Ok(Some((_, data))) = vr.next() {
+            // Läuft ein Export, warten (sonst kämpfen beide um das DVD-Laufwerk)
+            // (Abbruch wird über den Fortschritt mit dem bisherigen Stand erfragt)
+            if !crate::dvd::source::yield_to_foreground(&mut || !progress(&levels, last_done)) {
+                return None;
+            }
             let t0 = seg_base[si] + Nav::cell_elapsed_ms(&data) as f64;
             let s_ptm = i64::from(crate::dvd::be32(&data, crate::dvd::vob::PCI_OFF + 12));
             for s in data.chunks_exact(SECTOR) {
@@ -342,6 +348,7 @@ pub fn audio_peaks(source: &Source, segments: &[Segment], track: &TrackChoice, p
             if last_report.elapsed().as_millis() > 300 {
                 last_report = std::time::Instant::now();
                 fill_rms(&mut levels.rms, &sums, &counts, &mut dirty_from);
+                last_done = t0;
                 if !progress(&levels, t0) {
                     return None;
                 }
