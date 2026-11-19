@@ -646,6 +646,7 @@ impl App {
             sectors_out: 0,
             ratio: 1.0,
             live,
+            eta: super::Eta::default(),
         });
     }
 
@@ -768,6 +769,7 @@ impl App {
         let mut toggle_live = false;
         let (fraction, stage, sectors, ratio, elapsed) =
             (j.fraction, j.stage.clone(), j.sectors_out, j.ratio, j.started.elapsed().as_secs_f64());
+        let remaining = j.eta.remaining();
         let (live_on, live_tex) = (j.live.enabled(), j.live.texture());
         modal(ctx, &p, "job", 500.0, |ui| {
             ui.label(RichText::new(tr!("Export läuft", "Export running")).family(semibold()).size(20.0));
@@ -779,9 +781,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{:.0} %", fraction * 100.0)).family(semibold()).size(18.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if fraction > 0.02 {
-                        let remaining = elapsed * f64::from(1.0 - fraction) / f64::from(fraction);
-                        ui.label(RichText::new(trf!("noch etwa {}", "about {} left", fmt_duration(remaining))).color(p.muted));
+                    match remaining {
+                        Some(r) => {
+                            ui.label(RichText::new(trf!("noch etwa {}", "about {} left", fmt_duration(r))).color(p.muted));
+                        }
+                        None if fraction < 0.999 => {
+                            ui.label(RichText::new(tr!("Restzeit wird ermittelt …", "Estimating time left …")).color(p.muted));
+                        }
+                        None => {}
                     }
                 });
             });

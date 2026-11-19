@@ -155,6 +155,13 @@ fn source_size(disc: &Disc, plan: &Plan) -> f64 {
     }
 }
 
+/// Geschätzter Leseumfang eines Eintrags: seine Zellen, anteilig nach dem Schnitt. Ein
+/// Abschnitt aus einem langen Titel zählt so nur mit seinem eigenen Stück.
+fn entry_in_sectors(disc: &Disc, e: &crate::engine::plan::ReauthorEntry) -> u64 {
+    let cells: f64 = crate::engine::plan::reauthor_cells(disc, e).iter().map(|k| disc.stats_for(k).total).sum();
+    ((cells * crate::engine::plan::entry_kept_fraction(disc, e)) as u64).max(1)
+}
+
 /// Übersichtsbild neben der Ausgabe: gleicher Name, Endung .jpg.
 fn sheet_path_for(output: &Output) -> PathBuf {
     match output {
@@ -216,9 +223,32 @@ struct Ctx<'a> {
     written: u64,
     /// Anteil am Gesamtfortschritt, den das Umwandeln ausmacht.
     span: f32,
+    /// Fortschrittsstand, den der laufende Eintrag höchstens erreicht
+    entry_cap: u64,
+    /// Zuletzt gemeldete Werte, für die Meldung am Ende eines Eintrags
+    last_ratio: f64,
+    last_current: String,
 }
 
 impl Ctx<'_> {
+    /// Ein Eintrag beginnt; `expect` ist sein geschätzter Leseumfang nach dem Schnitt.
+    fn begin_entry(&mut self, expect: u64) {
+        self.entry_cap = self.done_in + expect;
+    }
+
+    /// Gelesene Sektoren des laufenden Eintrags; mehr als geschätzt zählt nicht.
+    fn advance(&mut self, n: u64) {
+        self.done_in = (self.done_in + n).min(self.entry_cap);
+    }
+
+    /// Eintrag fertig: Stand genau auf seinen Anteil setzen und gleich melden.
+    fn end_entry(&mut self) {
+        self.done_in = self.entry_cap;
+        let (ratio, current) = (self.last_ratio, std::mem::take(&mut self.last_current));
+        self.last_report = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or(self.last_report);
+        self.report(ratio, &current);
+    }
+
     fn check(&self) -> Res<()> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED.into());
@@ -227,6 +257,10 @@ impl Ctx<'_> {
     }
 
     fn report(&mut self, ratio: f64, current: &str) {
+        self.last_ratio = ratio;
+        if self.last_current != current {
+            self.last_current = current.to_string();
+        }
         if self.last_report.elapsed().as_millis() < 120 {
             return;
         }
@@ -568,12 +602,12 @@ fn author_entry(
         let retime = trimmed || marks.is_some() || joined;
         // Beginn dieses Eintrags auf der Zeitachse des Titels
         let entry_base = elapsed_base;
+        ctx.begin_entry(entry_in_sectors(disc, entry));
 
         entry_stream(disc, entry, plan.declick, |ev| {
             ctx.check()?;
             let item = match ev {
-                StreamEvent::Skipped(n) => {
-                    ctx.done_in += n;
+                StreamEvent::Skipped(_) => {
                     ctx.report(1.0, &label);
                     return Ok(());
                 }
@@ -650,10 +684,11 @@ fn author_entry(
             new_pos += out_sectors;
             budget.account(decision, out.video_in, out.kept_other, u64::from(out_sectors));
             ctx.written += u64::from(out_sectors);
-            ctx.done_in += u64::from(in_sectors);
+            ctx.advance(u64::from(in_sectors));
             ctx.report(f64::from(opts.ratio), &label);
             Ok(())
         })?;
+        ctx.end_entry();
         close(&mut open, &mut cells_out, &mut cell_addrs, &mut elapsed_base, new_pos, vob_new, cell_new, retime);
         maps.push(map);
     }
@@ -778,12 +813,12 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
         let marks = entry.output_marks(disc);
         let mut next_mark = 0usize;
         let mut entry_start = true;
+        ctx.begin_entry(entry_in_sectors(disc, entry));
 
         entry_stream(disc, entry, plan.declick, |ev| {
             ctx.check()?;
             let item = match ev {
-                StreamEvent::Skipped(n) => {
-                    ctx.done_in += n;
+                StreamEvent::Skipped(_) => {
                     ctx.report(1.0, &label);
                     return Ok(());
                 }
@@ -842,7 +877,7 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
                 }
                 out.data = kept;
                 if out.data.is_empty() {
-                    ctx.done_in += item.in_sectors;
+                    ctx.advance(item.in_sectors);
                     return Ok(());
                 }
             }
@@ -853,10 +888,12 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
             new_pos += out_sectors;
             budget.account(&decision, out.video_in, out.kept_other, u64::from(out_sectors));
             ctx.written += u64::from(out_sectors);
-            ctx.done_in += u64::from(in_sectors);
+            ctx.advance(u64::from(in_sectors));
             ctx.report(f64::from(opts.ratio), &label);
             Ok(())
-        })?;        maps.push(map);
+        })?;
+        ctx.end_entry();
+        maps.push(map);
     }
     if let Some(end) = retimer.end_pack() {
         writer.write(&end)?;
@@ -1021,7 +1058,7 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
             .plan
             .reauthor
             .iter()
-            .map(|e| crate::engine::plan::reauthor_cells(disc, e).iter().map(|k| disc.stats_for(k).total as u64).sum::<u64>())
+            .map(|e| entry_in_sectors(disc, e))
             .sum::<u64>()
             .max(1),
     };
@@ -1044,6 +1081,9 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
             last_report: Instant::now(),
             written: 0,
             span: if mkv { 0.9 } else { 0.98 },
+            entry_cap: u64::MAX,
+            last_ratio: 1.0,
+            last_current: String::new(),
         };
         let mut chapters = Vec::new();
         let mut sectors = match run_vob(disc, &req.plan, &stream_path, &mut ctx, mpeg, &mut chapters) {
@@ -1118,6 +1158,9 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
         last_report: Instant::now(),
         written: 0,
         span: if is_iso { 0.85 } else { 0.98 },
+        entry_cap: u64::MAX,
+        last_ratio: 1.0,
+        last_current: String::new(),
     };
 
     let mut files = Vec::new();

@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.056 · 2026-11-19 17:05
+
+- Fortschritt beim Export stimmt wieder, wenn mehrere Abschnitte aus einem langen Titel ausgegeben werden: Jeder Abschnitt zählte bisher mit dem ganzen Titel, bei zehn Abschnitten stand die Anzeige so nur bei etwa einem Zehntel des wahren Werts. Jetzt zählt jeder nur mit seinem eigenen Stück, und nach jedem Abschnitt springt die Anzeige genau auf dessen Anteil.
+- Restzeit im Export-Fenster: Sie richtet sich jetzt nach dem Tempo der letzten Minute statt nach dem Durchschnitt seit Beginn und erscheint schon nach wenigen Sekunden (vorher erst ab 2 %). Bis dahin steht dort „Restzeit wird ermittelt …“.
+
 ## 1.0.055 · 2026-11-19 13:45
 
 - Schnellerer Export von DVD-Laufwerk (und überhaupt bei Schnitten):

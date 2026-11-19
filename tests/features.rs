@@ -1332,6 +1332,49 @@ fn batch_queue_runs_all() {
 
 /// Zusammenführen: Teile desselben Titels werden wieder ein Eintrag; Lücken und fremde
 /// Titel werden abgelehnt.
+/// Abschnitte aus einem Titel (ganzer Kapitelbereich, nur der Schnitt verschieden) zählen im
+/// Fortschritt nur mit ihrem Stück, nicht jeweils mit dem ganzen Titel.
+#[test]
+fn progress_counts_only_cut_parts() {
+    let w = work("fortschritt");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = open_analysed(&src);
+    let ti = longest_title(&disc);
+    let last = disc.titles[ti].chapters.len() - 1;
+    let whole = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
+    let total = entry_duration_ms(&disc, &whole);
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    for k in 0..4u64 {
+        let mut p = whole.clone();
+        p.cut = Cut { start_ms: Some(total * k / 4), end_ms: Some(total * (k + 1) / 4), exact: false };
+        plan.reauthor.push(p);
+    }
+    let (tx, rx) = channel();
+    let out = w.join("ordner");
+    run(BackupRequest { disc: Arc::new(disc), plan, output: Output::Folder(out), deep_analysis: false }, tx, Arc::new(AtomicBool::new(false)));
+    let mut last_f = 0.0f32;
+    let mut at_third = None;
+    for m in rx.iter() {
+        match m {
+            BackupMsg::Progress { fraction, .. } => {
+                assert!(fraction <= 1.0001, "Fortschritt {fraction}");
+                last_f = fraction;
+            }
+            BackupMsg::Stage(t) if t.starts_with("Titel 3 von 4") || t.starts_with("Title 3 of 4") => {
+                at_third.get_or_insert(last_f);
+            }
+            BackupMsg::Done(_) => break,
+            BackupMsg::Failed(e) => panic!("fehlgeschlagen: {e}"),
+            BackupMsg::Cancelled => panic!("abgebrochen"),
+            _ => {}
+        }
+    }
+    let f = at_third.expect("dritter Abschnitt nicht gemeldet");
+    // Zwei von vier Stücken fertig: knapp die Hälfte (vorher etwa ein Achtel)
+    assert!(f > 0.35, "Fortschritt nach zwei von vier Abschnitten nur {f}");
+}
+
 #[test]
 fn merge_parts_back_into_one() {
     use discslim::engine::plan::{merge_entries, MergeProblem};

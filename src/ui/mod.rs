@@ -133,6 +133,72 @@ pub struct Job {
     pub ratio: f64,
     /// Mitlaufendes Vorschaubild
     pub live: thumbs::LiveView,
+    /// Restzeit aus dem Fortschritt der letzten Zeit
+    pub eta: Eta,
+}
+
+/// Schätzt die Restzeit aus dem Tempo der letzten Minute statt aus dem Durchschnitt seit
+/// Beginn. Vorbereitung und langsame Anläufe des Laufwerks verfälschen sie so nicht lange.
+#[derive(Default)]
+pub struct Eta {
+    samples: std::collections::VecDeque<(f64, f32)>,
+}
+
+impl Eta {
+    const WINDOW: f64 = 60.0;
+    const MIN_SPAN: f64 = 4.0;
+
+    /// Neuer Stand `f` (0..1) zur Zeit `t` (Sekunden seit Beginn).
+    pub fn push(&mut self, t: f64, f: f32) {
+        if self.samples.back().is_some_and(|&(_, last)| f < last) {
+            self.samples.clear(); // Stand zurückgesetzt
+        }
+        self.samples.push_back((t, f));
+        while self.samples.len() > 2 && self.samples.front().is_some_and(|&(t0, _)| t - t0 > Self::WINDOW) {
+            self.samples.pop_front();
+        }
+    }
+
+    /// Restzeit in Sekunden, sobald genug Verlauf da ist.
+    pub fn remaining(&self) -> Option<f64> {
+        let (&(t0, f0), &(t1, f1)) = (self.samples.front()?, self.samples.back()?);
+        let (dt, df) = (t1 - t0, f64::from(f1 - f0));
+        if dt < Self::MIN_SPAN || df <= 0.0 {
+            return None;
+        }
+        Some(f64::from(1.0 - f1).max(0.0) * dt / df)
+    }
+}
+
+#[cfg(test)]
+mod eta_tests {
+    use super::Eta;
+
+    #[test]
+    fn uses_recent_speed() {
+        let mut e = Eta::default();
+        // langsamer Anlauf, dann gleichmäßig 1 % je Sekunde
+        e.push(0.0, 0.0);
+        e.push(30.0, 0.01);
+        assert!(e.remaining().is_some());
+        for s in 31..=120 {
+            e.push(f64::from(s), 0.01 + (s - 30) as f32 * 0.01);
+        }
+        let r = e.remaining().unwrap();
+        // 9 % fehlen bei 1 %/s
+        assert!((r - 9.0).abs() < 0.5, "{r}");
+    }
+
+    #[test]
+    fn waits_for_history() {
+        let mut e = Eta::default();
+        assert!(e.remaining().is_none());
+        e.push(0.0, 0.0);
+        e.push(1.0, 0.05);
+        assert!(e.remaining().is_none());
+        e.push(5.0, 0.05);
+        assert!(e.remaining().is_some());
+    }
 }
 
 pub enum JobResult {
@@ -932,6 +998,7 @@ impl App {
                 BackupMsg::Stage(s) => j.stage = s,
                 BackupMsg::Progress { fraction, sectors_out, ratio_in, current } => {
                     j.fraction = fraction;
+                    j.eta.push(j.started.elapsed().as_secs_f64(), fraction);
                     j.sectors_out = sectors_out;
                     j.ratio = ratio_in;
                     j.current = current;
@@ -1541,6 +1608,7 @@ impl App {
                     sectors_out: 120_000,
                     ratio: 0.8,
                     live,
+                    eta: Eta::default(),
                 });
             }
             ("separate", 10) => {
