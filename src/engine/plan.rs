@@ -70,11 +70,18 @@ pub struct ItemSettings {
     pub smoothing: Smoothing,
     pub audio: [bool; 8],
     pub subs: [bool; 32],
+    /// Je Tonspur (physische Nummer): einen Stereo-Kanal auf beide Seiten legen
+    #[serde(default, skip_serializing_if = "no_stereo_fix")]
+    pub stereo: [StereoFix; 8],
+}
+
+pub fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
+    f.iter().all(|s| !s.is_on())
 }
 
 impl Default for ItemSettings {
     fn default() -> Self {
-        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32] }
+        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32], stereo: [StereoFix::Off; 8] }
     }
 }
 
@@ -291,8 +298,6 @@ pub struct Plan {
     /// Neu zusammenstellen: Einträge zu einem Titel zusammenfassen, jeder Eintrag
     /// beginnt dort ein Kapitel (Kapitelmarke an jedem Schnitt).
     pub chapters_at_cuts: bool,
-    /// Je Tonspur (physische Nummer): einen Stereo-Kanal auf beide Seiten legen.
-    pub stereo_fix: [StereoFix; 8],
 }
 
 /// Ton, der nur aus einem Lautsprecher kommt: einen Kanal auf beide Seiten kopieren.
@@ -341,6 +346,8 @@ pub struct CellDecision {
     pub smooth_cutoff: u8,
     pub keep_audio: [bool; 8],
     pub keep_sub: [bool; 32],
+    /// Kanal-Kopie je Tonspur (wird nach dem Schreiben angewandt)
+    pub stereo: [StereoFix; 8],
 }
 
 impl CellDecision {
@@ -350,6 +357,7 @@ impl CellDecision {
             smooth_cutoff: 64,
             keep_audio: [true; 8],
             keep_sub: [true; 32],
+            stereo: [StereoFix::Off; 8],
         }
     }
 
@@ -359,6 +367,7 @@ impl CellDecision {
             smooth_cutoff: s.smoothing.cutoff(),
             keep_audio: s.audio,
             keep_sub: s.subs,
+            stereo: s.stereo,
         }
     }
 
@@ -416,7 +425,6 @@ impl Plan {
             verify: true,
             sheet_secs: None,
             chapters_at_cuts: false,
-            stereo_fix: [StereoFix::Off; 8],
         }
     }
 
@@ -604,6 +612,7 @@ impl CellDecision {
             smooth_cutoff: s.smoothing.cutoff(),
             keep_audio: [true; 8],
             keep_sub: [true; 32],
+            stereo: [StereoFix::Off; 8],
         }
     }
 }

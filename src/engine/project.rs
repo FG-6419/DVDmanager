@@ -47,13 +47,10 @@ pub struct PlanData {
     pub default_video: VideoMode,
     #[serde(default)]
     pub chapters_at_cuts: bool,
-    /// Je Tonspur: einen Kanal auf beide Seiten legen (nur gespeichert, wenn genutzt)
-    #[serde(default, skip_serializing_if = "no_stereo_fix")]
+    /// Nur zum Lesen von Projekten aus 1.0.057, als die Kanal-Kopie noch für alle Titel
+    /// galt; steht jetzt in den Einstellungen jedes Titels.
+    #[serde(default, skip_serializing)]
     pub stereo_fix: [StereoFix; 8],
-}
-
-fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
-    f.iter().all(|s| !s.is_on())
 }
 
 impl From<&Plan> for PlanData {
@@ -74,7 +71,7 @@ impl From<&Plan> for PlanData {
             split_vob: p.split_vob,
             default_video: p.default_video,
             chapters_at_cuts: p.chapters_at_cuts,
-            stereo_fix: p.stereo_fix,
+            stereo_fix: Default::default(),
         }
     }
 }
@@ -90,7 +87,15 @@ impl PlanData {
         plan.split_vob = self.split_vob;
         plan.default_video = self.default_video;
         plan.chapters_at_cuts = self.chapters_at_cuts;
-        plan.stereo_fix = self.stereo_fix;
+        if self.stereo_fix.iter().any(|f| f.is_on()) {
+            let old = |s: &mut ItemSettings| {
+                if !s.stereo.iter().any(|f| f.is_on()) {
+                    s.stereo = self.stereo_fix;
+                }
+            };
+            plan.items.values_mut().for_each(old);
+            plan.reauthor.iter_mut().for_each(|e| old(&mut e.settings));
+        }
         plan
     }
 }

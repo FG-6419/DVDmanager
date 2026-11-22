@@ -113,9 +113,14 @@ mod ac3 {
         let (p1, p2) = (dir.join("VTS_01_1.VOB"), dir.join("VTS_01_2.VOB"));
         std::fs::write(&p1, &vob[..half]).unwrap();
         std::fs::write(&p2, &vob[half..]).unwrap();
+        // Erst ab Rahmen 20 umlegen (wie ein zweiter Titel mit eigener Einstellung)
+        let frames = ac3_frames(&es);
+        let from_frame = 20;
+        let zone_sector = (frames[from_frame].0 / (2048 - 14 - 9 - 4)) as u64 * 2;
         let mut fixes = [StereoFix::Off; 8];
         fixes[0] = StereoFix::LeftToBoth;
-        let r = discslim::engine::stereo::fix_groups(&[vec![p1.clone(), p2.clone()]], &fixes, &mut |_| true).unwrap();
+        let group = discslim::engine::stereo::ZonedGroup { files: vec![p1.clone(), p2.clone()], zones: vec![(0, [StereoFix::Off; 8]), (zone_sector, fixes)] };
+        let r = discslim::engine::stereo::fix_groups(&[group], &mut |_| true).unwrap();
         assert_eq!(r.tracks, 1, "{r:?}");
         assert!(r.notes.is_empty(), "{r:?}");
         let mut after = std::fs::read(&p1).unwrap();
@@ -131,9 +136,17 @@ mod ac3 {
         }
         let fixed = es_of(&after);
         assert_eq!(fixed.len(), es.len());
+        // Rahmen vor dem Abschnitt bleiben Byte für Byte gleich
+        // Ein Rahmen gehört zum Abschnitt, wenn er in einem Paket des Abschnitts beginnt.
+        let zone_byte = (zone_sector / 2) as usize * (2048 - 14 - 9 - 4);
+        let unchanged = frames.iter().find(|f| f.0 >= zone_byte).map(|f| f.0).unwrap();
+        let first_diff = fixed.iter().zip(&es).position(|(a, b)| a != b);
+        assert!(first_diff.is_some_and(|d| d >= unchanged), "Ton vor dem Abschnitt verändert ab Byte {first_diff:?}, Abschnitt ab {unchanged}");
         let a = decode(&es);
         let b = decode(&fixed);
-        assert!(rms(&b, 1) > 0.02, "rechts jetzt hörbar: {}", rms(&b, 1));
+        let n = 1536 * 2;
+        assert!(rms(&b[..n * (from_frame - 2)], 1) < 0.001, "vor dem Abschnitt rechts still");
+        assert!(rms(&b[n * (from_frame + 2)..n * 70], 1) > 0.02, "im Abschnitt rechts hörbar: {}", rms(&b[n * (from_frame + 2)..n * 70], 1));
         assert_eq!(peak(&a, 0), peak(&b, 1), "Knack rechts an derselben Stelle");
     }
 
@@ -155,10 +168,10 @@ mod ac3 {
         let frames = ac3_frames(&es);
         assert!(frames.len() >= FRAMES - 2, "{} Rahmen", frames.len());
 
-        let mut fixer = Ac3Fixer::new(&es[frames[0].0..frames[0].0 + frames[0].1], StereoFix::LeftToBoth).expect("Fixer");
+        let mut fixer = Ac3Fixer::new(&es[frames[0].0..frames[0].0 + frames[0].1]).expect("Fixer");
         let mut out_frames = Vec::new();
         for &(s, l) in &frames {
-            out_frames.extend(fixer.feed(&es[s..s + l]));
+            out_frames.extend(fixer.feed(&es[s..s + l], StereoFix::LeftToBoth));
         }
         out_frames.extend(fixer.finish());
         assert_eq!(out_frames.len(), frames.len());

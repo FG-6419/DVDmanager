@@ -1385,8 +1385,9 @@ fn stereo_fix_in_export() {
     let last = disc.titles[ti].chapters.len() - 1;
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
-    plan.reauthor.push(ReauthorEntry::new(ti, 0, last, ItemSettings::default()));
-    plan.stereo_fix[0] = StereoFix::RightToBoth;
+    let mut settings = ItemSettings::default();
+    settings.stereo[0] = StereoFix::RightToBoth;
+    plan.reauthor.push(ReauthorEntry::new(ti, 0, last, settings));
     let (tx, rx) = channel();
     let out = w.join("ton.vob");
     run(BackupRequest { disc: Arc::new(disc), plan, output: Output::Vob(out.clone()), deep_analysis: false }, tx, Arc::new(AtomicBool::new(false)));

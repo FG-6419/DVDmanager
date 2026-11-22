@@ -1345,16 +1345,21 @@ impl App {
         Some(clips)
     }
 
-    /// Tonspur einer Auswahl: die erste ausgewählte Spur des Titels.
-    fn track_for(&self, disc: &Disc, sel: Selection) -> Option<TrackChoice> {
-        let (title, settings) = match sel {
-            Selection::Item(ItemId::Title(i)) | Selection::Source(i) => (i, self.plan.settings(ItemId::Title(i))),
+    /// Titel und Einstellungen einer Auswahl (Titel der DVD oder Eintrag).
+    fn title_settings(&self, sel: Selection) -> Option<(usize, discslim::engine::plan::ItemSettings)> {
+        match sel {
+            Selection::Item(ItemId::Title(i)) | Selection::Source(i) => Some((i, self.plan.settings(ItemId::Title(i)))),
             Selection::Entry(i) => {
                 let e = self.plan.reauthor.get(i)?;
-                (e.title, e.settings.clone())
+                Some((e.title, e.settings.clone()))
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// Tonspur einer Auswahl: die erste ausgewählte Spur des Titels.
+    fn track_for(&self, disc: &Disc, sel: Selection) -> Option<TrackChoice> {
+        let (title, settings) = self.title_settings(sel)?;
         let t = disc.titles.get(title)?;
         let pick = t.audio.iter().find(|a| settings.audio[a.phys as usize] && Codec::of(&a.attr).is_some());
         let a = pick.or_else(|| t.audio.iter().find(|a| Codec::of(&a.attr).is_some()))?;
@@ -1705,7 +1710,11 @@ impl App {
         if let Some(bus) = self.preview.audio.as_ref() {
             bus.set_fade(fade_spec.filter(|f| f.0.audio));
             // Kanal-Kopie der gehörten Spur, so wie sie ausgegeben wird
-            let fix = strip_track.filter(|t| t.channels == 2).map(|t| self.plan.stereo_fix[usize::from(t.phys & 7)]).unwrap_or_default();
+            // Quelle ohne eigenen Eintrag (Selection::Source): wie auf der DVD
+            let fix = match (strip_track.filter(|t| t.channels == 2), self.preview_sel()) {
+                (_, Selection::Source(_)) | (None, _) => Default::default(),
+                (Some(t), sel) => self.title_settings(sel).map(|(_, s)| s.stereo[usize::from(t.phys & 7)]).unwrap_or_default(),
+            };
             bus.set_stereo(fix);
         }
         let fade_overlay = match (fade_spec, self.preview.current_ms()) {

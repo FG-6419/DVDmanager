@@ -68,7 +68,6 @@ pub const AC3_DELAY: usize = 288;
 /// Reihenfolge heraus (mit etwas Verzögerung; der Rest kommt mit `finish`).
 #[cfg(windows)]
 pub struct Ac3Fixer {
-    fix: StereoFix,
     dec: crate::engine::audio::MfDecoder,
     enc: crate::engine::audio::MfEncoder,
     kbps: u32,
@@ -76,15 +75,15 @@ pub struct Ac3Fixer {
     skip: usize,
     pcm: Vec<f32>,
     enc_out: Vec<u8>,
-    /// Länge und Dialognormierung der Rahmen, deren Ersatz noch aussteht
-    waiting: VecDeque<(usize, u8)>,
+    /// Länge, Dialognormierung und ob ersetzt wird, für Rahmen, deren Ersatz noch aussteht
+    waiting: VecDeque<(usize, u8, bool)>,
 }
 
 #[cfg(windows)]
 impl Ac3Fixer {
-    /// Für eine Spur, deren erster Rahmen `first` ist. `None`, wenn sie nicht Stereo mit
+    /// Für eine Spur, deren erster Rahmen `first` ist. Fehler, wenn sie nicht Stereo mit
     /// 48 kHz ist oder Decoder/Encoder fehlen.
-    pub fn new(first: &[u8], fix: StereoFix) -> Result<Self, String> {
+    pub fn new(first: &[u8]) -> Result<Self, String> {
         let kbps = ac3_kbps(first).ok_or_else(|| tr!("kein Dolby-Digital-Ton mit 48 kHz", "no Dolby Digital audio at 48 kHz").to_string())?;
         if ac3_acmod(first) != Some(2) {
             return Err(tr!("Spur ist nicht Stereo", "track is not stereo").into());
@@ -94,20 +93,22 @@ impl Ac3Fixer {
             .ok_or_else(|| tr!("Dolby-Digital-Decoder von Windows fehlt", "Windows Dolby Digital decoder missing").to_string())?;
         let enc = crate::engine::audio::MfEncoder::new(2, kbps)
             .ok_or_else(|| tr!("Dolby-Digital-Encoder von Windows fehlt", "Windows Dolby Digital encoder missing").to_string())?;
-        Ok(Self { fix, dec, enc, kbps, skip: AC3_DELAY, pcm: Vec::new(), enc_out: Vec::new(), waiting: VecDeque::new() })
+        Ok(Self { dec, enc, kbps, skip: AC3_DELAY, pcm: Vec::new(), enc_out: Vec::new(), waiting: VecDeque::new() })
     }
 
     pub fn kbps(&self) -> u32 {
         self.kbps
     }
 
-    /// Nimmt einen Rahmen; liefert fertige Ersatzrahmen (je einer für einen früheren
-    /// Rahmen, in Reihenfolge). `None` im Ergebnis: dieser Rahmen bleibt, wie er war.
-    pub fn feed(&mut self, frame: &[u8]) -> Vec<Option<Vec<u8>>> {
+    /// Nimmt einen Rahmen samt der Kanal-Kopie, die für ihn gilt; liefert fertige
+    /// Ersatzrahmen (je einer für einen früheren Rahmen, in Reihenfolge). `None` im
+    /// Ergebnis: dieser Rahmen bleibt, wie er war (auch bei `StereoFix::Off`). Rahmen ohne
+    /// Kopie laufen trotzdem durch Decoder und Encoder, damit an den Grenzen nichts fehlt.
+    pub fn feed(&mut self, frame: &[u8], fix: StereoFix) -> Vec<Option<Vec<u8>>> {
         let dialnorm = if ac3_acmod(frame) == Some(2) && frame.len() >= 8 { ac3_dialnorm(frame) } else { 31 };
-        self.waiting.push_back((frame.len(), dialnorm));
+        self.waiting.push_back((frame.len(), dialnorm, fix.is_on()));
         let mut pcm = self.dec.decode_raw(frame);
-        self.fix.apply_interleaved(&mut pcm);
+        fix.apply_interleaved(&mut pcm);
         let drop = (self.skip * 2).min(pcm.len());
         self.skip -= drop / 2;
         self.pcm.extend_from_slice(&pcm[drop..]);
@@ -151,9 +152,9 @@ impl Ac3Fixer {
                 pos = s;
                 break;
             }
-            let (want_len, dialnorm) = self.waiting.pop_front().unwrap_or((0, 31));
+            let (want_len, dialnorm, write) = self.waiting.pop_front().unwrap_or((0, 31, false));
             let mut f = self.enc_out[s..s + len].to_vec();
-            if len == want_len {
+            if write && len == want_len {
                 if ac3_acmod(&f) == Some(2) {
                     set_ac3_dialnorm(&mut f, dialnorm);
                     crate::engine::audiofade::ac3::fix_crc(&mut f);
@@ -207,13 +208,29 @@ fn fix_lpcm(data: &mut [u8], bits: u8, ch: usize, fix: StereoFix) {
     }
 }
 
-/// Lage eines Stücks Nutzdaten: fortlaufende Byte-Nummer im Strom der Spur, Datei, Stelle.
+/// Lage eines Stücks Nutzdaten: fortlaufende Byte-Nummer im Strom der Spur, Datei, Stelle,
+/// und die Kanal-Kopie, die für das Paket gilt.
 #[derive(Clone, Copy)]
 struct Seg {
     at: u64,
     file: usize,
     off: u64,
     len: usize,
+    fix: StereoFix,
+}
+
+/// Fortlaufende Dateien eines Titelsets (oder eine einzelne Datei) und die Abschnitte darin:
+/// ab Sektor (gezählt über alle Dateien) gilt die Kanal-Kopie je Tonspur.
+pub struct ZonedGroup {
+    pub files: Vec<PathBuf>,
+    pub zones: Vec<(u64, [StereoFix; 8])>,
+}
+
+impl ZonedGroup {
+    /// Kanal-Kopie aller Spuren ab Sektor 0 (ganze Gruppe gleich).
+    pub fn whole(files: Vec<PathBuf>, fixes: [StereoFix; 8]) -> Self {
+        Self { files, zones: vec![(0, fixes)] }
+    }
 }
 
 fn write_at(files: &[File], f: usize, off: u64, data: &[u8]) -> Res<()> {
@@ -241,7 +258,6 @@ fn write_at(files: &[File], f: usize, off: u64, data: &[u8]) -> Res<()> {
 #[cfg(windows)]
 struct Ac3Track {
     phys: u8,
-    fix: StereoFix,
     fixer: Option<Ac3Fixer>,
     failed: Option<String>,
     buf: Vec<u8>,
@@ -256,15 +272,20 @@ struct Ac3Track {
 
 #[cfg(windows)]
 impl Ac3Track {
-    fn new(phys: u8, fix: StereoFix) -> Self {
-        Self { phys, fix, fixer: None, failed: None, buf: Vec::new(), buf_at: 0, total: 0, segs: VecDeque::new(), frames: VecDeque::new(), replaced: 0 }
+    fn new(phys: u8) -> Self {
+        Self { phys, fixer: None, failed: None, buf: Vec::new(), buf_at: 0, total: 0, segs: VecDeque::new(), frames: VecDeque::new(), replaced: 0 }
     }
 
-    fn push(&mut self, files: &[File], file: usize, off: u64, data: &[u8]) -> Res<()> {
+    /// Kanal-Kopie für das Paket, in dem Byte `at` liegt.
+    fn fix_at(&self, at: u64) -> StereoFix {
+        self.segs.iter().rev().find(|s| s.at <= at).map(|s| s.fix).unwrap_or_default()
+    }
+
+    fn push(&mut self, files: &[File], file: usize, off: u64, data: &[u8], fix: StereoFix) -> Res<()> {
         if self.failed.is_some() {
             return Ok(());
         }
-        self.segs.push_back(Seg { at: self.total, file, off, len: data.len() });
+        self.segs.push_back(Seg { at: self.total, file, off, len: data.len(), fix });
         self.total += data.len() as u64;
         self.buf.extend_from_slice(data);
         let mut pos = 0;
@@ -282,8 +303,23 @@ impl Ac3Track {
                 break;
             }
             let frame = self.buf[s..s + len].to_vec();
+            let at = self.buf_at + s as u64;
+            let fix = self.fix_at(at);
+            pos = s + len;
+            if self.fixer.is_some() && ac3_acmod(&frame) != Some(2) {
+                // Anderer Ton (z. B. 5.1 in einem anderen Titel): hier endet der Lauf
+                self.finish(files)?;
+            }
             if self.fixer.is_none() {
-                match Ac3Fixer::new(&frame, self.fix) {
+                if !fix.is_on() {
+                    // Vor dem ersten umzulegenden Rahmen: nichts zu tun, Lage vergessen
+                    let keep_from = self.buf_at + pos as u64;
+                    while self.segs.len() > 1 && self.segs.front().is_some_and(|s| s.at + (s.len as u64) <= keep_from) {
+                        self.segs.pop_front();
+                    }
+                    continue;
+                }
+                match Ac3Fixer::new(&frame) {
                     Ok(f) => self.fixer = Some(f),
                     Err(e) => {
                         self.failed = Some(e);
@@ -291,22 +327,25 @@ impl Ac3Track {
                     }
                 }
             }
-            self.frames.push_back((self.buf_at + s as u64, len));
-            let out = self.fixer.as_mut().map(|f| f.feed(&frame)).unwrap_or_default();
+            self.frames.push_back((at, len));
+            let out = self.fixer.as_mut().map(|f| f.feed(&frame, fix)).unwrap_or_default();
             self.write(files, out)?;
-            pos = s + len;
         }
         self.buf.drain(..pos);
         self.buf_at += pos as u64;
         Ok(())
     }
 
+    /// Laufenden Durchgang abschließen; danach beginnt beim nächsten umzulegenden Rahmen
+    /// ein neuer.
     fn finish(&mut self, files: &[File]) -> Res<()> {
-        let out = match self.fixer.as_mut() {
-            Some(f) if self.failed.is_none() => f.finish(),
+        let out = match self.fixer.take() {
+            Some(mut f) if self.failed.is_none() => f.finish(),
             _ => return Ok(()),
         };
-        self.write(files, out)
+        self.write(files, out)?;
+        self.frames.clear();
+        Ok(())
     }
 
     fn write(&mut self, files: &[File], out: Vec<Option<Vec<u8>>>) -> Res<()> {
@@ -332,21 +371,35 @@ impl Ac3Track {
 }
 
 /// Legt in allen Dateigruppen (je Gruppe ein fortlaufender Strom, z. B. VTS_01_1..n.VOB)
-/// die Kanäle der gewählten Spuren um. `fixes` je physischer Tonspur.
-pub fn fix_groups(groups: &[Vec<PathBuf>], fixes: &[StereoFix; 8], progress: &mut dyn FnMut(f32) -> bool) -> Res<StereoReport> {
+/// die Kanäle um, jeweils so, wie es der Abschnitt vorgibt, in dem ein Paket liegt.
+pub fn fix_groups(groups: &[ZonedGroup], progress: &mut dyn FnMut(f32) -> bool) -> Res<StereoReport> {
     let mut report = StereoReport::default();
-    if fixes.iter().all(|f| !f.is_on()) {
+    let groups: Vec<&ZonedGroup> = groups.iter().filter(|g| g.zones.iter().any(|(_, f)| f.iter().any(|x| x.is_on()))).collect();
+    if groups.is_empty() {
         return Ok(report);
     }
-    let total: u64 = groups.iter().flatten().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>().max(1);
+    let total: u64 = groups.iter().flat_map(|g| &g.files).filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>().max(1);
     let mut done = 0u64;
     let mut tracks_seen = [false; 8];
     let mut mpeg_seen = [false; 8];
     for group in groups {
         let files: Vec<File> = group
+            .files
             .iter()
             .map(|p| OpenOptions::new().read(true).write(true).open(p).map_err(|e| format!("{}: {e}", p.display())))
             .collect::<Res<_>>()?;
+        let mut zones = group.zones.clone();
+        zones.sort_by_key(|z| z.0);
+        // Spuren, die irgendwo in der Gruppe umgelegt werden
+        let mut any_on = [false; 8];
+        for (_, f) in &zones {
+            for k in 0..8 {
+                any_on[k] |= f[k].is_on();
+            }
+        }
+        let mut zi = 0usize;
+        let mut fixes = [StereoFix::Off; 8];
+        let mut sector_base = 0u64;
         #[cfg(windows)]
         let mut ac3: Vec<Ac3Track> = Vec::new();
         let mut lpcm_done = [0u64; 8];
@@ -362,6 +415,11 @@ pub fn fix_groups(groups: &[Vec<PathBuf>], fixes: &[StereoFix; 8], progress: &mu
                 read_at(file, off, &mut chunk[..n])?;
                 for (si, s) in chunk[..n].chunks_exact_mut(SECTOR).enumerate() {
                     let at = off + (si * SECTOR) as u64;
+                    let sector = sector_base + at / SECTOR as u64;
+                    while zi < zones.len() && zones[zi].0 <= sector {
+                        fixes = zones[zi].1;
+                        zi += 1;
+                    }
                     let h = pack_header_len(s);
                     if h + 9 > s.len() || s[h] != 0 || s[h + 1] != 0 || s[h + 2] != 1 {
                         continue;
@@ -379,24 +437,25 @@ pub fn fix_groups(groups: &[Vec<PathBuf>], fixes: &[StereoFix; 8], progress: &mu
                     let sub = s[p];
                     let phys = usize::from(sub & 7);
                     let fix = fixes[phys];
-                    if !fix.is_on() {
+                    if !any_on[phys] {
                         continue;
                     }
                     match sub & 0xF8 {
+                        // Dolby Digital: die ganze Spur läuft durch, ersetzt wird nur, wo umgelegt wird
                         0x80 => {
                             #[cfg(windows)]
                             {
                                 let k = match ac3.iter().position(|t| usize::from(t.phys) == phys) {
                                     Some(k) => k,
                                     None => {
-                                        ac3.push(Ac3Track::new(phys as u8, fix));
+                                        ac3.push(Ac3Track::new(phys as u8));
                                         ac3.len() - 1
                                     }
                                 };
-                                ac3[k].push(&files, fi, at + (p + 4) as u64, &s[p + 4..end])?;
+                                ac3[k].push(&files, fi, at + (p + 4) as u64, &s[p + 4..end], fix)?;
                             }
                         }
-                        0xA0 => {
+                        0xA0 if fix.is_on() => {
                             let info = s[p + 5];
                             let bits = match info >> 6 {
                                 0 => 16,
@@ -419,6 +478,7 @@ pub fn fix_groups(groups: &[Vec<PathBuf>], fixes: &[StereoFix; 8], progress: &mu
                     return Err(tr!("abgebrochen", "cancelled").into());
                 }
             }
+            sector_base += len / SECTOR as u64;
         }
         #[cfg(windows)]
         for t in &mut ac3 {

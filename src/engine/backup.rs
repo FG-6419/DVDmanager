@@ -15,7 +15,7 @@ use crate::dvd::vob::Nav;
 use crate::dvd::{Res, SECTOR};
 use crate::engine::author::{self, ACell, APgc, AVmg, AVts, TimeMap};
 use crate::engine::plan::{
-    ifo_overhead, CellDecision, Estimate, Mode, Plan, ReauthorEntry, VideoMode, SAFETY, STILL_RATIO,
+    ifo_overhead, CellDecision, Estimate, Mode, Plan, ReauthorEntry, StereoFix, VideoMode, SAFETY, STILL_RATIO,
 };
 use crate::engine::cut::{entry_stream, StreamEvent};
 use crate::engine::inspect::{inspect, CheckReport, InspectOpts};
@@ -121,8 +121,8 @@ fn post_process(plan: &Plan, groups: &[Vec<PathBuf>], continuous: bool, sheet_pa
 
 /// Kanal-Kopie (Ton nur von einer Seite) in den fertigen Dateien. Liefert Hinweise für
 /// die Rückmeldung; ein Abbruch gilt als Abbruch des ganzen Exports.
-fn stereo_pass(plan: &Plan, groups: &[Vec<PathBuf>], tx: &Sender<BackupMsg>, cancel: &AtomicBool) -> Res<Option<String>> {
-    if plan.stereo_fix.iter().all(|f| !f.is_on()) {
+fn stereo_pass(groups: &[crate::engine::stereo::ZonedGroup], tx: &Sender<BackupMsg>, cancel: &AtomicBool) -> Res<Option<String>> {
+    if groups.is_empty() {
         return Ok(None);
     }
     let stage = tr!("Ton auf beide Seiten legen", "Putting audio on both sides");
@@ -135,7 +135,7 @@ fn stereo_pass(plan: &Plan, groups: &[Vec<PathBuf>], tx: &Sender<BackupMsg>, can
         }
         !cancel.load(Ordering::Relaxed)
     };
-    match crate::engine::stereo::fix_groups(groups, &plan.stereo_fix, &mut progress) {
+    match crate::engine::stereo::fix_groups(groups, &mut progress) {
         Ok(r) => Ok((!r.notes.is_empty()).then(|| r.notes.join("\n"))),
         Err(_) if cancel.load(Ordering::Relaxed) => Err(CANCELLED.into()),
         Err(e) => Err(trf!("Ton auf beide Seiten legen: {e}", "Putting audio on both sides: {e}")),
@@ -152,6 +152,19 @@ fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
 
 /// Titelsets eines VIDEO_TS-Ordners: je Titelset die VOB-Dateien des Films (ohne Menü).
 fn title_vobs(video_dir: &Path) -> Vec<Vec<PathBuf>> {
+    title_vob_sets(video_dir).into_iter().map(|(_, v)| v).collect()
+}
+
+/// Dateigruppen samt ihren Abschnitten für die Kanal-Kopie.
+fn zoned_groups(zones: Vec<(u8, Vec<(u64, [StereoFix; 8])>)>, sets: &[(u8, Vec<PathBuf>)]) -> Vec<crate::engine::stereo::ZonedGroup> {
+    zones
+        .into_iter()
+        .filter_map(|(k, z)| sets.iter().find(|(n, _)| *n == k).map(|(_, files)| crate::engine::stereo::ZonedGroup { files: files.clone(), zones: z }))
+        .collect()
+}
+
+/// Wie `title_vobs`, mit der Nummer des Titelsets.
+fn title_vob_sets(video_dir: &Path) -> Vec<(u8, Vec<PathBuf>)> {
     let mut sets: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
     if let Ok(rd) = std::fs::read_dir(video_dir) {
         for ent in rd.flatten() {
@@ -162,10 +175,10 @@ fn title_vobs(video_dir: &Path) -> Vec<Vec<PathBuf>> {
             }
         }
     }
-    sets.into_values()
-        .map(|mut v| {
+    sets.into_iter()
+        .map(|(k, mut v)| {
             v.sort();
-            v
+            (k.parse().unwrap_or(0), v)
         })
         .collect()
 }
@@ -259,9 +272,37 @@ struct Ctx<'a> {
     /// Zuletzt gemeldete Werte, für die Meldung am Ende eines Eintrags
     last_ratio: f64,
     last_current: String,
+    /// Kanal-Kopie nach Abschnitten der Ausgabe: (Titelset der Ausgabe, 0 bei einer
+    /// einzelnen Datei; erster Sektor im Filmteil; Einstellung je Tonspur)
+    zones: Vec<(u8, u64, [StereoFix; 8])>,
 }
 
 impl Ctx<'_> {
+    /// Ab Sektor `at` des Filmteils von Titelset `key` gilt diese Kanal-Kopie.
+    fn zone(&mut self, key: u8, at: u64, fix: [StereoFix; 8]) {
+        if let Some(last) = self.zones.iter().rev().find(|z| z.0 == key) {
+            if last.2 == fix {
+                return;
+            }
+        } else if !fix.iter().any(|f| f.is_on()) {
+            return; // Anfang ohne Kopie: nichts zu merken
+        }
+        self.zones.push((key, at, fix));
+    }
+
+    /// Abschnitte je Titelset, nur wo überhaupt etwas umgelegt wird.
+    fn stereo_zones(&self) -> Vec<(u8, Vec<(u64, [StereoFix; 8])>)> {
+        let mut out: Vec<(u8, Vec<(u64, [StereoFix; 8])>)> = Vec::new();
+        for &(k, at, f) in &self.zones {
+            match out.iter_mut().find(|(kk, _)| *kk == k) {
+                Some((_, v)) => v.push((at, f)),
+                None => out.push((k, vec![(at, f)])),
+            }
+        }
+        out.retain(|(_, v)| v.iter().any(|(_, f)| f.iter().any(|x| x.is_on())));
+        out
+    }
+
     /// Ein Eintrag beginnt; `expect` ist sein geschätzter Leseumfang nach dem Schnitt.
     fn begin_entry(&mut self, expect: u64) {
         self.entry_cap = self.done_in + expect;
@@ -350,6 +391,9 @@ fn process_space(
             decision = plan.decide(disc, &key);
             rq.new_cell();
             last_key = Some(key);
+            if !space.menu {
+                ctx.zone(space.vts, u64::from(new_pos), decision.stereo);
+            }
         }
         let opts = decision.video_opts(budget.ratio());
         let out = transcode_vobu(&data, &decision, opts, &mut rq);
@@ -634,6 +678,7 @@ fn author_entry(
         // Beginn dieses Eintrags auf der Zeitachse des Titels
         let entry_base = elapsed_base;
         ctx.begin_entry(entry_in_sectors(disc, entry));
+        ctx.zone(title_no as u8, u64::from(new_pos), decision.stereo);
 
         entry_stream(disc, entry, plan.declick, |ev| {
             ctx.check()?;
@@ -828,12 +873,17 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
                 .or_else(|| t.audio.iter().map(|a| a.phys).find(|ph| entry.settings.audio[*ph as usize]))
                 .or_else(|| t.audio.first().map(|a| a.phys));
             decision.keep_audio = [false; 8];
+            let mut stereo = [StereoFix::Off; 8];
             if let Some(ph) = chosen {
                 decision.keep_audio[ph as usize] = true;
-                target_phys.get_or_insert(ph);
+                let target = *target_phys.get_or_insert(ph);
+                // Der Ton läuft unter der Nummer der ersten Spur weiter
+                stereo[usize::from(target & 7)] = decision.stereo[usize::from(ph & 7)];
             }
+            decision.stereo = stereo;
             decision.keep_sub = [false; 32];
         }
+        ctx.zone(0, u64::from(new_pos), decision.stereo);
         let mut rq = Requant::new();
         let mut map = SectorMap::default();
         let mut cell_new = 0u8;
@@ -1115,6 +1165,7 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
             entry_cap: u64::MAX,
             last_ratio: 1.0,
             last_current: String::new(),
+            zones: Vec::new(),
         };
         let mut chapters = Vec::new();
         let mut sectors = match run_vob(disc, &req.plan, &stream_path, &mut ctx, mpeg, &mut chapters) {
@@ -1124,7 +1175,8 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
                 return Err(e);
             }
         };
-        let stereo_note = match stereo_pass(&req.plan, &[vec![stream_path.clone()]], tx, cancel) {
+        let groups = zoned_groups(ctx.stereo_zones(), &[(0, vec![stream_path.clone()])]);
+        let stereo_note = match stereo_pass(&groups, tx, cancel) {
             Ok(n) => n,
             Err(e) => {
                 let _ = std::fs::remove_file(&stream_path);
@@ -1200,6 +1252,7 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
         entry_cap: u64::MAX,
         last_ratio: 1.0,
         last_current: String::new(),
+        zones: Vec::new(),
     };
 
     let mut files = Vec::new();
@@ -1240,7 +1293,8 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
         return Err(trf!("Das Ergebnis lässt sich nicht lesen: {e}", "The result cannot be read: {e}"));
     }
     // Kanal-Kopie, Prüfung und Übersichtsbild, solange die Dateien noch einzeln vorliegen (vor dem ISO)
-    let stereo_note = match stereo_pass(&req.plan, &title_vobs(&video_dir), tx, cancel) {
+    let groups = zoned_groups(ctx.stereo_zones(), &title_vob_sets(&video_dir));
+    let stereo_note = match stereo_pass(&groups, tx, cancel) {
         Ok(n) => n,
         Err(e) => {
             finish(&temp_dir);

@@ -1335,13 +1335,13 @@ impl App {
                     track_row(ui, &p, on, &text, &fmt_size(stats.audio[a.phys as usize]));
                     // Ton nur von einer Seite: einen Kanal auf beide legen (Dolby Digital, LPCM)
                     let can_fix = a.attr.channels == 2 && matches!(a.attr.coding, 0 | 4);
-                    let fix = &mut self.plan.stereo_fix[usize::from(a.phys & 7)];
-                    if can_fix && (*on || fix.is_on()) {
+                    let fix = &mut settings.stereo[usize::from(a.phys & 7)];
+                    if can_fix && (settings.audio[a.phys as usize] || fix.is_on()) {
                         ui.horizontal(|ui| {
                             ui.add_space(30.0);
                             ui.label(RichText::new(tr!("Seiten", "Sides")).size(12.5).color(p.muted)).on_hover_text(tr!(
-                                "Für Ton, der nur aus einem Lautsprecher kommt: Ein Kanal wird auf beide Seiten gelegt. In der Vorschau sofort hörbar; beim Export wird der Ton dieser Spur dafür neu kodiert, in gleicher Datenrate. Gilt für die Spur in allen Titeln.",
-                                "For audio that only comes from one speaker: one channel is put on both sides. Audible in the preview right away; on export this track's audio is re-encoded for it, at the same bitrate. Applies to the track in all titles."
+                                "Für Ton, der nur aus einem Lautsprecher kommt: Ein Kanal wird auf beide Seiten gelegt. In der Vorschau sofort hörbar; beim Export wird der Ton dieser Spur dafür neu kodiert, in gleicher Datenrate. Gilt nur für diesen Titel.",
+                                "For audio that only comes from one speaker: one channel is put on both sides. Audible in the preview right away; on export this track's audio is re-encoded for it, at the same bitrate. Applies to this title only."
                             ));
                             let label = |f: StereoFix| match f {
                                 StereoFix::Off => tr!("Wie auf der DVD", "As on the DVD"),

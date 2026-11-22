@@ -1686,8 +1686,10 @@ impl App {
                 }
             }
             ("stereo", 5) => {
-                // Titel mit Tonspuren, erste Spur „Links auf beide“
-                self.plan.stereo_fix[0] = discslim::engine::plan::StereoFix::LeftToBoth;
+                // Titel mit Tonspuren, erste Spur „Links auf beide“ (nur Titel 1)
+                let mut s = self.plan.settings(ItemId::Title(0));
+                s.stereo[0] = discslim::engine::plan::StereoFix::LeftToBoth;
+                self.plan.items.insert(ItemId::Title(0), s);
                 self.sel = Selection::Item(ItemId::Title(0));
                 self.preview.dirty = true;
             }

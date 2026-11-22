@@ -2,6 +2,13 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.058 · 2026-11-22 11:35
+
+- „Seiten“ (Ton auf beide Seiten legen) gilt jetzt für jeden Titel bzw. Eintrag getrennt statt für alle zugleich. Die Einstellung steht bei den übrigen Einstellungen des Titels (Bild, Tonspuren, Untertitel) und wird mit ihnen gespeichert; neue Einträge aus einem Titel übernehmen sie.
+  - Vorschau: Es gilt die Einstellung des gezeigten Titels.
+  - Export: Beim Schreiben merkt sich der Export, ab welcher Stelle welcher Titel liegt; umgelegt wird nur dort. Bei Dolby Digital läuft die Spur dabei ohne Unterbrechung durch Decoder und Encoder, ersetzt werden nur die Rahmen der gewählten Titel, der Rest bleibt Byte für Byte gleich.
+  - Projekte aus 1.0.057 werden übernommen: Die damals gemeinsame Einstellung geht an alle Titel und Einträge des Projekts.
+
 ## 1.0.057 · 2026-11-22 10:09
 
 - Ton nur von einer Seite: Unter jeder Stereo-Tonspur (Dolby Digital oder LPCM) gibt es jetzt „Seiten“ mit „Wie auf der DVD“, „Links auf beide“ und „Rechts auf beide“. Die Einstellung gilt für die Spur in allen Titeln und wird im Projekt gespeichert.
