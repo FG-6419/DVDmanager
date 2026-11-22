@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dvd::model::Disc;
 use crate::dvd::Res;
-use crate::engine::plan::{ItemId, ItemSettings, Mode, Plan, ReauthorEntry, VideoMode};
+use crate::engine::plan::{ItemId, ItemSettings, Mode, Plan, ReauthorEntry, StereoFix, VideoMode};
 
 /// Dateiendung der Projektdateien.
 pub const EXTENSION: &str = "dvdproj";
@@ -47,6 +47,13 @@ pub struct PlanData {
     pub default_video: VideoMode,
     #[serde(default)]
     pub chapters_at_cuts: bool,
+    /// Je Tonspur: einen Kanal auf beide Seiten legen (nur gespeichert, wenn genutzt)
+    #[serde(default, skip_serializing_if = "no_stereo_fix")]
+    pub stereo_fix: [StereoFix; 8],
+}
+
+fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
+    f.iter().all(|s| !s.is_on())
 }
 
 impl From<&Plan> for PlanData {
@@ -67,6 +74,7 @@ impl From<&Plan> for PlanData {
             split_vob: p.split_vob,
             default_video: p.default_video,
             chapters_at_cuts: p.chapters_at_cuts,
+            stereo_fix: p.stereo_fix,
         }
     }
 }
@@ -82,6 +90,7 @@ impl PlanData {
         plan.split_vob = self.split_vob;
         plan.default_video = self.default_video;
         plan.chapters_at_cuts = self.chapters_at_cuts;
+        plan.stereo_fix = self.stereo_fix;
         plan
     }
 }

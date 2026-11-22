@@ -1704,6 +1704,9 @@ impl App {
         };
         if let Some(bus) = self.preview.audio.as_ref() {
             bus.set_fade(fade_spec.filter(|f| f.0.audio));
+            // Kanal-Kopie der gehörten Spur, so wie sie ausgegeben wird
+            let fix = strip_track.filter(|t| t.channels == 2).map(|t| self.plan.stereo_fix[usize::from(t.phys & 7)]).unwrap_or_default();
+            bus.set_stereo(fix);
         }
         let fade_overlay = match (fade_spec, self.preview.current_ms()) {
             (Some((f, a, b)), Some(now)) => f.at(now as f64, a, b),

@@ -1685,6 +1685,12 @@ impl App {
                     d.overwrite = Some(vec!["VIDEO_TS\\VIDEO_TS.IFO".into(), "VIDEO_TS\\VTS_01_0.IFO".into(), "VIDEO_TS\\VTS_01_1.VOB".into()]);
                 }
             }
+            ("stereo", 5) => {
+                // Titel mit Tonspuren, erste Spur „Links auf beide“
+                self.plan.stereo_fix[0] = discslim::engine::plan::StereoFix::LeftToBoth;
+                self.sel = Selection::Item(ItemId::Title(0));
+                self.preview.dirty = true;
+            }
             ("source", 5) => {
                 self.plan.mode = discslim::engine::plan::Mode::Reauthor;
                 self.sel = Selection::Source(1);

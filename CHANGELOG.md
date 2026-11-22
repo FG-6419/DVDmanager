@@ -2,6 +2,13 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.057 · 2026-11-22 10:09
+
+- Ton nur von einer Seite: Unter jeder Stereo-Tonspur (Dolby Digital oder LPCM) gibt es jetzt „Seiten“ mit „Wie auf der DVD“, „Links auf beide“ und „Rechts auf beide“. Die Einstellung gilt für die Spur in allen Titeln und wird im Projekt gespeichert.
+  - Vorschau: sofort hörbar, ohne Neuladen.
+  - Export (alle Ausgabearten): Nach dem Schreiben wird der Ton dieser Spur in den fertigen Dateien umgelegt. LPCM wird direkt kopiert. Dolby Digital wird mit dem Windows-Decoder dekodiert und mit dem Windows-Encoder in gleicher Datenrate neu kodiert; jeder Rahmen bleibt gleich groß und ersetzt den alten an derselben Stelle, Pakete, Zeitstempel und Navigation bleiben unberührt. Die Laufzeit von Decoder und Encoder (288 Abtastwerte) wird ausgeglichen, der Ton liegt abtastgenau wie vorher. Die Dialognormierung des Originals bleibt erhalten.
+  - MPEG-Ton lässt sich so nicht neu kodieren und bleibt; die Rückmeldung nennt das.
+
 ## 1.0.056 · 2026-11-19 17:05
 
 - Fortschritt beim Export stimmt wieder, wenn mehrere Abschnitte aus einem langen Titel ausgegeben werden: Jeder Abschnitt zählte bisher mit dem ganzen Titel, bei zehn Abschnitten stand die Anzeige so nur bei etwa einem Zehntel des wahren Werts. Jetzt zählt jeder nur mit seinem eigenen Stück, und nach jedem Abschnitt springt die Anzeige genau auf dessen Anteil.

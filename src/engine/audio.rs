@@ -22,6 +22,8 @@ struct BusState {
     muted: bool,
     /// Blende des gezeigten Eintrags: (Blenden, sichtbarer Anfang, sichtbares Ende)
     fade: Option<(crate::engine::plan::Fades, f64, f64)>,
+    /// Einen Kanal auf beide Seiten legen
+    stereo: crate::engine::plan::StereoFix,
     clock: Option<f64>,
     quit: bool,
     device_ok: bool,
@@ -96,6 +98,11 @@ impl AudioBus {
     /// Blende, mit der die Vorschau den Ton ein- und ausblendet.
     pub fn set_fade(&self, fade: Option<(crate::engine::plan::Fades, f64, f64)>) {
         self.with(|s| s.fade = fade);
+    }
+
+    /// Kanal-Kopie der gehörten Spur; wirkt sofort auf den weiteren Ton.
+    pub fn set_stereo(&self, fix: crate::engine::plan::StereoFix) {
+        self.with(|s| s.stereo = fix);
     }
 
     pub fn muted(&self) -> bool {
@@ -245,10 +252,11 @@ mod player {
                         let _ = waveOutUnprepareHeader(hwo, &mut b.hdr, hdr_size);
                     }
                 }
-                let fade = bus.with(|s| {
+                let (fade, stereo) = bus.with(|s| {
                     fill(&mut s.chunks, cursor, BLOCK, &mut scratch);
-                    s.fade
+                    (s.fade, s.stereo)
                 });
+                stereo.apply_interleaved(&mut scratch);
                 if muted {
                     scratch.iter_mut().for_each(|v| *v = 0);
                 } else if let Some((f, a, b)) = fade {

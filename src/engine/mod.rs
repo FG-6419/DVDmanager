@@ -15,4 +15,5 @@ pub mod preview;
 pub mod project;
 pub mod scenes;
 pub mod splice;
+pub mod stereo;
 pub mod transcode;

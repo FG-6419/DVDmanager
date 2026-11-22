@@ -291,6 +291,44 @@ pub struct Plan {
     /// Neu zusammenstellen: Einträge zu einem Titel zusammenfassen, jeder Eintrag
     /// beginnt dort ein Kapitel (Kapitelmarke an jedem Schnitt).
     pub chapters_at_cuts: bool,
+    /// Je Tonspur (physische Nummer): einen Stereo-Kanal auf beide Seiten legen.
+    pub stereo_fix: [StereoFix; 8],
+}
+
+/// Ton, der nur aus einem Lautsprecher kommt: einen Kanal auf beide Seiten kopieren.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StereoFix {
+    #[default]
+    Off,
+    /// Der linke Kanal kommt aus beiden Lautsprechern
+    LeftToBoth,
+    /// Der rechte Kanal kommt aus beiden Lautsprechern
+    RightToBoth,
+}
+
+impl StereoFix {
+    pub fn is_on(self) -> bool {
+        self != StereoFix::Off
+    }
+
+    /// Ein Stereo-Abtastpaar (links, rechts) entsprechend umlegen.
+    pub fn apply<T: Copy>(self, l: T, r: T) -> (T, T) {
+        match self {
+            StereoFix::Off => (l, r),
+            StereoFix::LeftToBoth => (l, l),
+            StereoFix::RightToBoth => (r, r),
+        }
+    }
+
+    /// Verschachtelte Stereo-Abtastwerte (L, R, L, R …) umlegen.
+    pub fn apply_interleaved<T: Copy>(self, data: &mut [T]) {
+        if !self.is_on() {
+            return;
+        }
+        for p in data.chunks_exact_mut(2) {
+            (p[0], p[1]) = self.apply(p[0], p[1]);
+        }
+    }
 }
 
 /// Länge der Ton-Blende an Schnittstellen (je Seite).
@@ -378,6 +416,7 @@ impl Plan {
             verify: true,
             sheet_secs: None,
             chapters_at_cuts: false,
+            stereo_fix: [StereoFix::Off; 8],
         }
     }
 

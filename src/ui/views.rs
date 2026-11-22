@@ -11,7 +11,7 @@ use discslim::dvd::model::{fmt_time, Category, CellStats, Disc};
 use discslim::engine::plan::{
     entry_duration_ms, entry_kept_fraction, Cut,
     dvd5_sectors, dvd9_sectors, fmt_size, reauthor_cells, Estimate, ItemId, Mode, ReauthorEntry,
-    Smoothing, VideoMode, MIN_CHAPTER_GAP_MS, FadeKind,
+    Smoothing, StereoFix, VideoMode, MIN_CHAPTER_GAP_MS, FadeKind,
 };
 
 use super::style::{self, card, item_row, legend, primary_button, section, segmented, semibold, soft_button};
@@ -1333,6 +1333,28 @@ impl App {
                         if a.attr.ext_name().is_empty() { String::new() } else { format!(" · {}", a.attr.ext_name()) },
                     );
                     track_row(ui, &p, on, &text, &fmt_size(stats.audio[a.phys as usize]));
+                    // Ton nur von einer Seite: einen Kanal auf beide legen (Dolby Digital, LPCM)
+                    let can_fix = a.attr.channels == 2 && matches!(a.attr.coding, 0 | 4);
+                    let fix = &mut self.plan.stereo_fix[usize::from(a.phys & 7)];
+                    if can_fix && (*on || fix.is_on()) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(RichText::new(tr!("Seiten", "Sides")).size(12.5).color(p.muted)).on_hover_text(tr!(
+                                "Für Ton, der nur aus einem Lautsprecher kommt: Ein Kanal wird auf beide Seiten gelegt. In der Vorschau sofort hörbar; beim Export wird der Ton dieser Spur dafür neu kodiert, in gleicher Datenrate. Gilt für die Spur in allen Titeln.",
+                                "For audio that only comes from one speaker: one channel is put on both sides. Audible in the preview right away; on export this track's audio is re-encoded for it, at the same bitrate. Applies to the track in all titles."
+                            ));
+                            let label = |f: StereoFix| match f {
+                                StereoFix::Off => tr!("Wie auf der DVD", "As on the DVD"),
+                                StereoFix::LeftToBoth => tr!("Links auf beide", "Left to both"),
+                                StereoFix::RightToBoth => tr!("Rechts auf beide", "Right to both"),
+                            };
+                            egui::ComboBox::from_id_salt(("stereo_fix", a.phys)).width(150.0).selected_text(label(*fix)).show_ui(ui, |ui| {
+                                for f in [StereoFix::Off, StereoFix::LeftToBoth, StereoFix::RightToBoth] {
+                                    ui.selectable_value(fix, f, label(f));
+                                }
+                            });
+                        });
+                    }
                 }
                 ui.add_space(6.0);
                 section(ui, &p, ic::SUBTITLES, tr!("UNTERTITEL", "SUBTITLES"));

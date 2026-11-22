@@ -1,0 +1,187 @@
+//! Kanal umlegen bei Dolby Digital: Neu kodierter Ton liegt zeitgleich zum Original.
+
+#[cfg(windows)]
+mod ac3 {
+    use discslim::engine::audio::*;
+    use discslim::engine::audiofade::ac3::crc_ok;
+    use discslim::engine::plan::StereoFix;
+    use discslim::engine::stereo::Ac3Fixer;
+
+    const FRAMES: usize = 80;
+
+    /// Links: Ton mit einem kurzen Knack bei Rahmen 30; rechts: Stille.
+    fn left_only() -> Vec<f32> {
+        let n = 1536 * FRAMES;
+        let click = 1536 * 30 + 700;
+        let mut pcm = vec![0f32; n * 2];
+        for i in 0..n {
+            let t = i as f32 / 48_000.0;
+            let mut v = (t * 330.0 * std::f32::consts::TAU).sin() * 0.05;
+            if (click..click + 24).contains(&i) {
+                v = 0.9;
+            }
+            pcm[i * 2] = v;
+        }
+        pcm
+    }
+
+    fn decode(es: &[u8]) -> Vec<f32> {
+        let mut dec = MfDecoder::full(Codec::Ac3, 2).expect("AC-3-Decoder");
+        let mut out = Vec::new();
+        for (s, l) in ac3_frames(es) {
+            out.extend(dec.decode_raw(&es[s..s + l]));
+        }
+        out
+    }
+
+    fn peak(pcm: &[f32], ch: usize) -> usize {
+        let mut best = (0, 0f32);
+        for (i, v) in pcm.chunks_exact(2).enumerate() {
+            if v[ch].abs() > best.1 {
+                best = (i, v[ch].abs());
+            }
+        }
+        best.0
+    }
+
+    fn rms(pcm: &[f32], ch: usize) -> f64 {
+        let v: Vec<f64> = pcm.chunks_exact(2).map(|p| f64::from(p[ch])).collect();
+        (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+    }
+
+    /// Programmstrom aus AC-3-Paketen (Spur 0), dazwischen je ein Füllpaket, wie Bildpakete.
+    fn vob_with(es: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < es.len() {
+            let mut s = vec![0u8; 2048];
+            s[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+            s[4] = 0x44;
+            s[13] = 0xF8;
+            s[14..18].copy_from_slice(&[0, 0, 1, 0xBD]);
+            let take = (es.len() - pos).min(2048 - 14 - 9 - 4);
+            let pes_len = 3 + 4 + take;
+            s[18..20].copy_from_slice(&(pes_len as u16).to_be_bytes());
+            s[20] = 0x81;
+            s[21] = 0x00;
+            s[22] = 0;
+            s[23] = 0x80; // AC-3, Spur 0
+            s[24] = 1;
+            s[27..27 + take].copy_from_slice(&es[pos..pos + take]);
+            let used = 27 + take;
+            if 2048 - used >= 7 {
+                s[used..used + 4].copy_from_slice(&[0, 0, 1, 0xBE]);
+                s[used + 4..used + 6].copy_from_slice(&((2048 - used - 6) as u16).to_be_bytes());
+                s[used + 6..].fill(0xFF);
+            }
+            pos += take;
+            out.extend_from_slice(&s);
+            // Füllpaket mit erkennbarem Inhalt
+            let mut f = vec![0x5Au8; 2048];
+            f[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+            f[13] = 0xF8;
+            f[14..18].copy_from_slice(&[0, 0, 1, 0xBE]);
+            f[18..20].copy_from_slice(&(2048u16 - 20).to_be_bytes());
+            out.extend_from_slice(&f);
+        }
+        out
+    }
+
+    fn es_of(vob: &[u8]) -> Vec<u8> {
+        let mut es = Vec::new();
+        for s in vob.chunks_exact(2048) {
+            if s[17] == 0xBD && s[23] == 0x80 {
+                let len = usize::from(u16::from_be_bytes([s[18], s[19]]));
+                es.extend_from_slice(&s[27..20 + len]);
+            }
+        }
+        es
+    }
+
+    #[test]
+    fn vob_file_left_to_both() {
+        let mut enc = MfEncoder::new(2, 192).expect("AC-3-Encoder");
+        let mut es = Vec::new();
+        enc.encode(&left_only(), &mut es);
+        enc.finish(&mut es);
+        let vob = vob_with(&es);
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("testwork").join("stereo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Auf zwei Dateien verteilt, wie VTS_01_1/2.VOB; die Grenze liegt mitten im Strom
+        let half = vob.len() / 2 / 2048 * 2048;
+        let (p1, p2) = (dir.join("VTS_01_1.VOB"), dir.join("VTS_01_2.VOB"));
+        std::fs::write(&p1, &vob[..half]).unwrap();
+        std::fs::write(&p2, &vob[half..]).unwrap();
+        let mut fixes = [StereoFix::Off; 8];
+        fixes[0] = StereoFix::LeftToBoth;
+        let r = discslim::engine::stereo::fix_groups(&[vec![p1.clone(), p2.clone()]], &fixes, &mut |_| true).unwrap();
+        assert_eq!(r.tracks, 1, "{r:?}");
+        assert!(r.notes.is_empty(), "{r:?}");
+        let mut after = std::fs::read(&p1).unwrap();
+        after.extend(std::fs::read(&p2).unwrap());
+        assert_eq!(after.len(), vob.len());
+        // Nur Tonbytes geändert
+        for (k, (a, b)) in vob.chunks_exact(2048).zip(after.chunks_exact(2048)).enumerate() {
+            if a[17] != 0xBD {
+                assert_eq!(a, b, "Paket {k} verändert");
+            } else {
+                assert_eq!(a[..27], b[..27], "Kopf von Paket {k} verändert");
+            }
+        }
+        let fixed = es_of(&after);
+        assert_eq!(fixed.len(), es.len());
+        let a = decode(&es);
+        let b = decode(&fixed);
+        assert!(rms(&b, 1) > 0.02, "rechts jetzt hörbar: {}", rms(&b, 1));
+        assert_eq!(peak(&a, 0), peak(&b, 1), "Knack rechts an derselben Stelle");
+    }
+
+    #[test]
+    fn left_to_both_192() {
+        check(192);
+    }
+
+    #[test]
+    fn left_to_both_448() {
+        check(448);
+    }
+
+    fn check(kbps: u32) {
+        let mut enc = MfEncoder::new(2, kbps).expect("AC-3-Encoder");
+        let mut es = Vec::new();
+        enc.encode(&left_only(), &mut es);
+        enc.finish(&mut es);
+        let frames = ac3_frames(&es);
+        assert!(frames.len() >= FRAMES - 2, "{} Rahmen", frames.len());
+
+        let mut fixer = Ac3Fixer::new(&es[frames[0].0..frames[0].0 + frames[0].1], StereoFix::LeftToBoth).expect("Fixer");
+        let mut out_frames = Vec::new();
+        for &(s, l) in &frames {
+            out_frames.extend(fixer.feed(&es[s..s + l]));
+        }
+        out_frames.extend(fixer.finish());
+        assert_eq!(out_frames.len(), frames.len());
+        let replaced = out_frames.iter().filter(|f| f.is_some()).count();
+        assert!(replaced + 2 >= frames.len(), "nur {replaced} von {} Rahmen ersetzt", frames.len());
+
+        // Ersatz an derselben Stelle, gleiche Größe, gültige Prüfsummen
+        let mut fixed = es.clone();
+        for (&(s, l), f) in frames.iter().zip(&out_frames) {
+            if let Some(f) = f {
+                assert_eq!(f.len(), l);
+                assert!(crc_ok(f), "Prüfsumme");
+                fixed[s..s + l].copy_from_slice(f);
+            }
+        }
+
+        let a = decode(&es);
+        let b = decode(&fixed);
+        assert!(rms(&a, 1) < 0.001, "Original rechts still");
+        assert!(rms(&b, 1) > 0.02, "rechts jetzt hörbar: {}", rms(&b, 1));
+        let (pa, pl, pr) = (peak(&a, 0) as i64, peak(&b, 0) as i64, peak(&b, 1) as i64);
+        eprintln!("Knack: Original {pa}, neu links {pl}, rechts {pr}");
+        assert!((pl - pa).abs() <= 8, "Versatz links {} Abtastwerte", pl - pa);
+        assert!((pr - pa).abs() <= 8, "Versatz rechts {} Abtastwerte", pr - pa);
+    }
+}

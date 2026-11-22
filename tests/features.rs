@@ -1375,6 +1375,57 @@ fn progress_counts_only_cut_parts() {
     assert!(f > 0.35, "Fortschritt nach zwei von vier Abschnitten nur {f}");
 }
 
+/// Kanal-Kopie im ganzen Export (Beispiel-DVD mit LPCM): eigene Stufe, Ausgabe bleibt sauber.
+#[test]
+fn stereo_fix_in_export() {
+    let w = work("stereo_export");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = open_analysed(&src);
+    let ti = longest_title(&disc);
+    let last = disc.titles[ti].chapters.len() - 1;
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    plan.reauthor.push(ReauthorEntry::new(ti, 0, last, ItemSettings::default()));
+    plan.stereo_fix[0] = StereoFix::RightToBoth;
+    let (tx, rx) = channel();
+    let out = w.join("ton.vob");
+    run(BackupRequest { disc: Arc::new(disc), plan, output: Output::Vob(out.clone()), deep_analysis: false }, tx, Arc::new(AtomicBool::new(false)));
+    let mut stage = false;
+    let mut summary = None;
+    for m in rx.iter() {
+        match m {
+            BackupMsg::Stage(t) => stage |= t.contains("beide Seiten") || t.contains("both sides"),
+            BackupMsg::Done(s) => summary = Some(s),
+            BackupMsg::Failed(e) => panic!("fehlgeschlagen: {e}"),
+            BackupMsg::Cancelled => panic!("abgebrochen"),
+            _ => {}
+        }
+    }
+    let s = summary.expect("keine Rückmeldung");
+    assert!(stage, "Stufe „Ton auf beide Seiten legen“ fehlt");
+    assert!(s.extra_error.is_none(), "{:?}", s.extra_error);
+    assert!(s.check.unwrap().is_clean());
+    // Alle LPCM-Pakete der Spur 0: links gleich rechts
+    let data = std::fs::read(&out).unwrap();
+    let mut packs = 0;
+    for p in data.chunks_exact(SECTOR) {
+        let h = pack_header_len(p);
+        if p[h + 3] != 0xBD {
+            continue;
+        }
+        let at = h + 9 + usize::from(p[h + 8]);
+        if p[at] != 0xA0 {
+            continue;
+        }
+        let end = h + 6 + usize::from(u16::from_be_bytes([p[h + 4], p[h + 5]]));
+        for g in p[at + 7..end.min(SECTOR)].chunks_exact(4) {
+            assert_eq!(g[..2], g[2..], "links und rechts verschieden");
+        }
+        packs += 1;
+    }
+    assert!(packs > 10, "{packs} Tonpakete");
+}
+
 #[test]
 fn merge_parts_back_into_one() {
     use discslim::engine::plan::{merge_entries, MergeProblem};

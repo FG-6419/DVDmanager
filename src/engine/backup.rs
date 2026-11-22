@@ -119,6 +119,37 @@ fn post_process(plan: &Plan, groups: &[Vec<PathBuf>], continuous: bool, sheet_pa
     }
 }
 
+/// Kanal-Kopie (Ton nur von einer Seite) in den fertigen Dateien. Liefert Hinweise für
+/// die Rückmeldung; ein Abbruch gilt als Abbruch des ganzen Exports.
+fn stereo_pass(plan: &Plan, groups: &[Vec<PathBuf>], tx: &Sender<BackupMsg>, cancel: &AtomicBool) -> Res<Option<String>> {
+    if plan.stereo_fix.iter().all(|f| !f.is_on()) {
+        return Ok(None);
+    }
+    let stage = tr!("Ton auf beide Seiten legen", "Putting audio on both sides");
+    let _ = tx.send(BackupMsg::Stage(stage.into()));
+    let mut last = Instant::now();
+    let mut progress = |f: f32| {
+        if last.elapsed().as_millis() > 200 {
+            last = Instant::now();
+            let _ = tx.send(BackupMsg::Progress { fraction: f, sectors_out: 0, ratio_in: 1.0, current: stage.into() });
+        }
+        !cancel.load(Ordering::Relaxed)
+    };
+    match crate::engine::stereo::fix_groups(groups, &plan.stereo_fix, &mut progress) {
+        Ok(r) => Ok((!r.notes.is_empty()).then(|| r.notes.join("\n"))),
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(CANCELLED.into()),
+        Err(e) => Err(trf!("Ton auf beide Seiten legen: {e}", "Putting audio on both sides: {e}")),
+    }
+}
+
+/// Zwei Hinweistexte zusammenfügen.
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Titelsets eines VIDEO_TS-Ordners: je Titelset die VOB-Dateien des Films (ohne Menü).
 fn title_vobs(video_dir: &Path) -> Vec<Vec<PathBuf>> {
     let mut sets: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
@@ -1093,7 +1124,15 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
                 return Err(e);
             }
         };
-        let post = post_process(&req.plan, &[vec![stream_path.clone()]], true, sheet_path_for(&req.output), tx, cancel);
+        let stereo_note = match stereo_pass(&req.plan, &[vec![stream_path.clone()]], tx, cancel) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&stream_path);
+                return Err(e);
+            }
+        };
+        let mut post = post_process(&req.plan, &[vec![stream_path.clone()]], true, sheet_path_for(&req.output), tx, cancel);
+        post.error = join_notes(stereo_note, post.error.take());
         if mkv {
             let stage = tr!("MKV-Datei schreiben", "Writing MKV file");
             let _ = tx.send(BackupMsg::Stage(stage.into()));
@@ -1200,8 +1239,16 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
         finish(&temp_dir);
         return Err(trf!("Das Ergebnis lässt sich nicht lesen: {e}", "The result cannot be read: {e}"));
     }
-    // Prüfung und Übersichtsbild, solange die Dateien noch einzeln vorliegen (vor dem ISO)
-    let post = post_process(&req.plan, &title_vobs(&video_dir), false, sheet_path_for(&req.output), tx, cancel);
+    // Kanal-Kopie, Prüfung und Übersichtsbild, solange die Dateien noch einzeln vorliegen (vor dem ISO)
+    let stereo_note = match stereo_pass(&req.plan, &title_vobs(&video_dir), tx, cancel) {
+        Ok(n) => n,
+        Err(e) => {
+            finish(&temp_dir);
+            return Err(e);
+        }
+    };
+    let mut post = post_process(&req.plan, &title_vobs(&video_dir), false, sheet_path_for(&req.output), tx, cancel);
+    post.error = join_notes(stereo_note, post.error.take());
 
     let mut burn_started = false;
     if is_iso {
