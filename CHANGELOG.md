@@ -2,6 +2,14 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.060 · 2026-11-23 18:08
+
+- Kamerawinkel wählen: Hat ein Titel mehrere Winkel, zeigen seine Einstellungen über TON den Abschnitt „KAMERAWINKEL“ mit „Winkel 1“, „Winkel 2“ usw. Die Wahl gilt je Titel bzw. Eintrag und wird im Projekt gespeichert.
+  - Vorschau, Zeitleiste und Szenen-Erkennung zeigen den gewählten Winkel.
+  - Neu zusammenstellen und Export als Datei: Nur der gewählte Winkel kommt in die Ausgabe.
+  - Ganze DVD kopieren: Alle Winkel bleiben erhalten; die Wahl gilt dort nur für die Vorschau.
+  - Hat ein Abschnitt des Titels weniger Winkel als gewählt, gilt dort der erste.
+
 ## 1.0.059 · 2026-11-23 17:37
 
 - Vorschau bei DVDs mit mehreren Kamerawinkeln: Das Bild sprang ständig ein Stück zurück. Die Stücke der Winkel liegen auf der DVD abwechselnd hintereinander (je etwa eine Sekunde), die Vorschau las den Bereich am Stück und zeigte so abwechselnd Winkel 1 und Winkel 2 derselben Stelle. Jetzt liest sie wie der Export nur die Stücke des ersten Winkels laut Zelladresstabelle. Das gilt auch für Sprünge in der Zeitleiste, Standbilder und den Lautstärkeverlauf. Gemessen an einer DVD mit zwei Winkeln: vorher 96 Rücksprünge in den ersten 400 VOBUs, jetzt keiner.

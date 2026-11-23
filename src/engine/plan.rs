@@ -73,6 +73,14 @@ pub struct ItemSettings {
     /// Je Tonspur (physische Nummer): einen Stereo-Kanal auf beide Seiten legen
     #[serde(default, skip_serializing_if = "no_stereo_fix")]
     pub stereo: [StereoFix; 8],
+    /// Kamerawinkel (0 = erster) bei Titeln mit mehreren Winkeln. Gilt für Vorschau und
+    /// Neu-Zusammenstellen; die ganze DVD behält alle Winkel.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: u8,
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
 }
 
 pub fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
@@ -81,7 +89,7 @@ pub fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
 
 impl Default for ItemSettings {
     fn default() -> Self {
-        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32], stereo: [StereoFix::Off; 8] }
+        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32], stereo: [StereoFix::Off; 8], angle: 0 }
     }
 }
 
@@ -642,10 +650,12 @@ pub fn reauthor_play_cells(disc: &Disc, entry: &ReauthorEntry) -> Vec<(usize, us
     let first = t.chapters.get(entry.first_chapter).map(|c| c.first_cell_idx).unwrap_or(0);
     let end = t.chapters.get(entry.last_chapter + 1).map(|c| c.first_cell_idx).unwrap_or(t.cells.len());
     let mut out = Vec::new();
-    for pc in t.cells.iter().take(end).skip(first) {
-        let Some(cell) = v.pgcs.get(pc.pgc).and_then(|p| p.cells.get(pc.cell_idx)) else { continue };
-        if cell.block_mode >= 2 {
-            continue; // Weitere Kamerawinkel entfallen beim Neu-Zusammenstellen
+    for (idx, pc) in t.cells.iter().enumerate().take(end).skip(first) {
+        if v.pgcs.get(pc.pgc).and_then(|p| p.cells.get(pc.cell_idx)).is_none() {
+            continue;
+        }
+        if !t.plays_cell(v, idx, entry.settings.angle) {
+            continue; // Nur der gewählte Kamerawinkel kommt mit
         }
         out.push((pc.pgc, pc.cell_idx, (Space::title(t.vts), pc.vob_id, pc.cell_id)));
     }

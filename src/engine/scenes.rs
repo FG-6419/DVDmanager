@@ -215,9 +215,8 @@ pub fn scan(disc: &Disc, entry: &ReauthorEntry, cancel: &AtomicBool, progress: &
     let mut exact: Vec<Option<u64>> = Vec::new();
     let mut cell_base = 0u64;
 
-    'cells: for pc in t.cells.iter().take(end_idx).skip(first_idx) {
-        let Some(src_cell) = v.pgcs.get(pc.pgc).and_then(|p| p.cells.get(pc.cell_idx)) else { continue };
-        if src_cell.block_mode >= 2 {
+    'cells: for (idx, pc) in t.cells.iter().enumerate().take(end_idx).skip(first_idx) {
+        if v.pgcs.get(pc.pgc).and_then(|p| p.cells.get(pc.cell_idx)).is_none() || !t.plays_cell(v, idx, entry.settings.angle) {
             continue;
         }
         if cell_base >= cut_out {

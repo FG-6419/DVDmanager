@@ -9,7 +9,7 @@ use discslim::dvd::model::{fmt_time, Disc};
 use discslim::dvd::source::Source;
 use discslim::engine::plan::{CellDecision, ItemId};
 use discslim::engine::audio::{AudioBus, Codec, TrackChoice};
-use discslim::engine::preview::{self, menu_segments, title_segments, PreviewFrame, PreviewHandle, Segment};
+use discslim::engine::preview::{self, menu_segments, title_segments_at, PreviewFrame, PreviewHandle, Segment};
 use discslim::mpeg2::requant::VideoOpts;
 
 use super::{App, Selection};
@@ -1314,7 +1314,8 @@ impl App {
             .filter_map(|c| {
                 let e = self.plan.reauthor.get(c.0)?;
                 let phys = self.track_for(&disc, Selection::Entry(c.0)).map_or(u64::MAX, |t| u64::from(t.phys));
-                Some((c.0, c.1.to_bits() ^ c.2.to_bits().rotate_left(17), strip_tag(0, e.title, e.first_chapter, e.last_chapter), phys))
+                let tag = strip_tag(0, e.title, e.first_chapter, e.last_chapter) ^ (u64::from(e.settings.angle) << 56);
+                Some((c.0, c.1.to_bits() ^ c.2.to_bits().rotate_left(17), tag, phys))
             })
             .collect();
         if let Some((k, clips)) = &self.preview.strip_clips {
@@ -1334,8 +1335,8 @@ impl App {
                     off,
                     a: c.1,
                     b: c.2,
-                    tag: strip_tag(0, e.title, e.first_chapter, e.last_chapter),
-                    segments: title_segments(&disc, e.title, e.first_chapter, e.last_chapter),
+                    tag: strip_tag(0, e.title, e.first_chapter, e.last_chapter) ^ (u64::from(e.settings.angle) << 56),
+                    segments: title_segments_at(&disc, e.title, e.first_chapter, e.last_chapter, e.settings.angle),
                     entry: Some(c.0),
                     track: self.track_for(&disc, Selection::Entry(c.0)),
                 })
@@ -1423,7 +1424,9 @@ impl App {
             Selection::Item(ItemId::Title(i)) | Selection::Source(i) => {
                 let Some(t) = disc.titles.get(i) else { return };
                 let last = t.chapters.len().saturating_sub(1);
-                let seg = title_segments(&disc, i, 0, last);
+                // Quelle ohne Eintrag: erster Winkel; Titel der ganzen DVD: gewählter Winkel
+                let angle = if matches!(want, Selection::Source(_)) { 0 } else { self.plan.settings(ItemId::Title(i)).angle };
+                let seg = title_segments_at(&disc, i, 0, last, angle);
                 (seg, t.ms, chapter_list(&disc, i, 0, last))
             }
             Selection::Item(ItemId::Menu(v)) => {
@@ -1432,7 +1435,7 @@ impl App {
             }
             Selection::Entry(i) => {
                 let Some(e) = self.plan.reauthor.get(i) else { return };
-                let seg = title_segments(&disc, e.title, e.first_chapter, e.last_chapter);
+                let seg = title_segments_at(&disc, e.title, e.first_chapter, e.last_chapter, e.settings.angle);
                 let ms = seg.iter().map(|s| s.ms).sum();
                 let chapters = self
                     .custom_chapters(want)
@@ -1451,13 +1454,19 @@ impl App {
         let audio = self.preview.audio.clone().and_then(|bus| self.preview_track(&disc).map(|t| (bus, t)));
         let seek_id = self.preview.seek_id;
         // Standbilder der Zeitleiste gehören zu Titel und Kapitelbereich (gleich für Titel und Eintrag)
+        // (Kamerawinkel gehört dazu: andere Bilder)
+        let angle_tag = |a: u8| u64::from(a) << 56;
         self.preview.strip.tag = match want {
-            Selection::Item(ItemId::Title(i)) | Selection::Source(i) => {
+            Selection::Item(ItemId::Title(i)) => {
+                let last = disc.titles.get(i).map(|t| t.chapters.len().saturating_sub(1)).unwrap_or(0);
+                strip_tag(0, i, 0, last) ^ angle_tag(self.plan.settings(ItemId::Title(i)).angle)
+            }
+            Selection::Source(i) => {
                 let last = disc.titles.get(i).map(|t| t.chapters.len().saturating_sub(1)).unwrap_or(0);
                 strip_tag(0, i, 0, last)
             }
             Selection::Item(ItemId::Menu(v)) => strip_tag(1, usize::from(v), 0, 0),
-            Selection::Entry(i) => self.plan.reauthor.get(i).map(|e| strip_tag(0, e.title, e.first_chapter, e.last_chapter)).unwrap_or(0),
+            Selection::Entry(i) => self.plan.reauthor.get(i).map(|e| strip_tag(0, e.title, e.first_chapter, e.last_chapter) ^ angle_tag(e.settings.angle)).unwrap_or(0),
             _ => 0,
         };
         self.preview.handle = Some(preview::spawn(disc.source.clone(), segments.clone(), 0.0, opts, seek_id, audio));

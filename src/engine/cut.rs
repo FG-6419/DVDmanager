@@ -465,8 +465,8 @@ fn entry_stream_raw<'a>(
 
     'cells: for (idx, pc) in t.cells.iter().enumerate().take(end_idx).skip(first_idx) {
         let Some(src_cell) = v.pgcs.get(pc.pgc).and_then(|p| p.cells.get(pc.cell_idx)) else { continue };
-        if src_cell.block_mode >= 2 {
-            continue; // Weitere Kamerawinkel entfallen
+        if !t.plays_cell(v, idx, entry.settings.angle) {
+            continue; // Nur der gewählte Kamerawinkel
         }
         if cell_base >= cut_out {
             break;

@@ -104,6 +104,67 @@ pub struct Title {
     pub video: VideoAttr,
 }
 
+impl Title {
+    /// Ob Zelle `idx` (in `cells`) beim Kamerawinkel `angle` (0 = erster) gespielt wird.
+    /// Zellen außerhalb eines Winkelblocks gelten immer; innerhalb eines Blocks liegen die
+    /// Winkel als aufeinanderfolgende Zellen. Hat der Block weniger Winkel, gilt der erste.
+    pub fn plays_cell(&self, v: &Vts, idx: usize, angle: u8) -> bool {
+        let modes: Vec<u8> = self
+            .cells
+            .iter()
+            .map(|c| v.pgcs.get(c.pgc).and_then(|p| p.cells.get(c.cell_idx)).map(|c| c.block_mode).unwrap_or(0))
+            .collect();
+        plays_in_block(&modes, idx, angle)
+    }
+}
+
+/// Kern von `Title::plays_cell`: `modes` je Zelle der Blockmodus (0 kein Block, 1 erster,
+/// 2 mittlerer, 3 letzter Winkel).
+pub fn plays_in_block(modes: &[u8], idx: usize, angle: u8) -> bool {
+    let bm = |i: usize| modes.get(i).copied().unwrap_or(0);
+    if bm(idx) == 0 {
+        return true;
+    }
+    let mut start = idx;
+    while start > 0 && bm(start) != 1 && bm(start - 1) != 0 {
+        start -= 1;
+    }
+    let mut end = idx;
+    while end + 1 < modes.len() && bm(end) != 3 && bm(end + 1) >= 2 {
+        end += 1;
+    }
+    let size = end - start + 1;
+    let a = if usize::from(angle) < size { usize::from(angle) } else { 0 };
+    idx - start == a
+}
+
+#[cfg(test)]
+mod angle_tests {
+    use super::plays_in_block;
+
+    fn played(modes: &[u8], angle: u8) -> Vec<usize> {
+        (0..modes.len()).filter(|i| plays_in_block(modes, *i, angle)).collect()
+    }
+
+    #[test]
+    fn picks_one_cell_per_block() {
+        // wie auf der DVD mit zwei Winkeln: Block, Block, freie Zelle, Block
+        let m = [1, 3, 1, 3, 0, 1, 3];
+        assert_eq!(played(&m, 0), vec![0, 2, 4, 5]);
+        assert_eq!(played(&m, 1), vec![1, 3, 4, 6]);
+        // Winkel, den es nicht gibt: der erste
+        assert_eq!(played(&m, 5), vec![0, 2, 4, 5]);
+    }
+
+    #[test]
+    fn three_angles_and_short_blocks() {
+        let m = [1, 2, 3, 0, 1, 3];
+        assert_eq!(played(&m, 1), vec![1, 3, 5]);
+        assert_eq!(played(&m, 2), vec![2, 3, 4]); // zweiter Block hat nur zwei Winkel
+        assert_eq!(played(&[0, 0], 1), vec![0, 1]);
+    }
+}
+
 /// Menübereich (Hauptmenü der Disc oder Menü eines Titelsets).
 #[derive(Clone, Debug)]
 pub struct MenuGroup {

@@ -48,4 +48,27 @@ fn probe_angles() {
         prev = t;
     }
     println!("VOBU-Liste: {} Einträge, {bad} nicht aufsteigend", seg.vobus.len());
+
+    // Jeder Winkel: Kennung der gelesenen VOBUs und Zeitverlauf
+    for angle in 0..t.angles {
+        let segs = discslim::engine::preview::title_segments_at(&disc, 0, 0, t.chapters.len() - 1, angle);
+        let seg = &segs[0];
+        let r = disc.source.reader(seg.space).unwrap();
+        let mut vr = seg.vobu_reader(r, u64::from(seg.first));
+        let mut ids = std::collections::BTreeSet::new();
+        let (mut last, mut back, mut n) = (0u64, 0, 0);
+        while let Ok(Some((_, d))) = vr.next() {
+            ids.insert(Nav::vob_id(&d));
+            let t = Nav::cell_elapsed_ms(&d);
+            if t + 1 < last {
+                back += 1;
+            }
+            last = t;
+            n += 1;
+            if n >= 200 {
+                break;
+            }
+        }
+        println!("Winkel {}: {} Abschnitte, VOB-Kennungen {ids:?}, {back} Rücksprünge, bis {last} ms", angle + 1, segs.len());
+    }
 }

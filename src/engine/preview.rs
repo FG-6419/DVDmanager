@@ -738,15 +738,22 @@ fn vobus_in(admap: &[u32], first: u32, last: u32) -> Vec<u32> {
 }
 /// Abschnitte eines Titels in Abspielreihenfolge.
 pub fn title_segments(disc: &Disc, title: usize, first_chapter: usize, last_chapter: usize) -> Vec<Segment> {
+    title_segments_at(disc, title, first_chapter, last_chapter, 0)
+}
+
+/// Wie `title_segments`, mit Kamerawinkel `angle` (0 = erster).
+pub fn title_segments_at(disc: &Disc, title: usize, first_chapter: usize, last_chapter: usize, angle: u8) -> Vec<Segment> {
     let Some(t) = disc.titles.get(title) else { return Vec::new() };
     let first = t.chapters.get(first_chapter).map(|c| c.first_cell_idx).unwrap_or(0);
     let end = t.chapters.get(last_chapter + 1).map(|c| c.first_cell_idx).unwrap_or(t.cells.len());
     let Some(v) = disc.vts.get(&t.vts) else { return Vec::new() };
     t.cells
         .iter()
+        .enumerate()
         .take(end)
         .skip(first)
-        .filter(|c| v.pgcs.get(c.pgc).and_then(|p| p.cells.get(c.cell_idx)).map(|x| x.block_mode < 2).unwrap_or(true))
+        .filter(|(i, _)| t.plays_cell(v, *i, angle))
+        .map(|(_, c)| c)
         .filter(|c| c.last_sector >= c.first_sector)
         .map(|c| {
             let interleaved = v.pgcs.get(c.pgc).and_then(|p| p.cells.get(c.cell_idx)).is_some_and(|x| x.interleaved);

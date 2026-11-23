@@ -1315,6 +1315,26 @@ impl App {
             };
             ui.label(RichText::new(trf!("Bilddaten: {} → {}", "Video data: {} → {}", fmt_size(stats.video), fmt_size(out_v))).size(12.5).color(p.muted));
 
+            // Kamerawinkel, wenn der Titel mehrere hat
+            if let Some(ti) = tracks_title.filter(|ti| disc.titles[*ti].angles > 1) {
+                let n = disc.titles[ti].angles.min(9);
+                ui.add_space(6.0);
+                section(ui, &p, ic::VIDEO_CAMERA, tr!("KAMERAWINKEL", "CAMERA ANGLE"));
+                let labels: Vec<String> = (1..=n).map(|k| trf!("Winkel {k}", "Angle {k}")).collect();
+                let opts: Vec<(u8, &str)> = labels.iter().enumerate().map(|(k, l)| (k as u8, l.as_str())).collect();
+                let mut a = settings.angle.min(n - 1);
+                if segmented(ui, &p, &mut a, &opts, width) {
+                    settings.angle = a;
+                    self.preview.dirty = true;
+                }
+                let note = if self.plan.mode == Mode::FullDisc {
+                    tr!("Gilt für die Vorschau. Beim Kopieren der ganzen DVD bleiben alle Winkel erhalten.", "Applies to the preview. Copying the whole DVD keeps all angles.")
+                } else {
+                    tr!("Nur dieser Winkel kommt in die Ausgabe.", "Only this angle goes into the output.")
+                };
+                ui.label(RichText::new(note).size(12.5).color(p.muted));
+            }
+
             // Spuren
             if let Some(ti) = tracks_title {
                 let t = &disc.titles[ti];

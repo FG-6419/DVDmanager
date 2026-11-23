@@ -10,7 +10,7 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, R
 use egui_phosphor::regular as ic;
 
 use discslim::dvd::model::fmt_time;
-use discslim::engine::preview::title_segments;
+use discslim::engine::preview::title_segments_at;
 use discslim::engine::scenes::{scan, split_entry, SceneScan};
 
 use super::dialogs::{modal, progress_bar};
@@ -204,7 +204,7 @@ impl App {
                     ui.add_space(6.0);
 
                     // Kacheln: Vorschaubild, unter der Maus läuft die Szene ab; Klick wählt.
-                    let seg = || title_segments(&disc, entry.title, entry.first_chapter, entry.last_chapter);
+                    let seg = || title_segments_at(&disc, entry.title, entry.first_chapter, entry.last_chapter, entry.settings.angle);
                     let cols = 4usize;
                     let gap = 10.0;
                     egui::ScrollArea::vertical().id_salt("szenen-kacheln").max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
