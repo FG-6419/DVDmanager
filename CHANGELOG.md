@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.059 · 2026-11-23 17:37
+
+- Vorschau bei DVDs mit mehreren Kamerawinkeln: Das Bild sprang ständig ein Stück zurück. Die Stücke der Winkel liegen auf der DVD abwechselnd hintereinander (je etwa eine Sekunde), die Vorschau las den Bereich am Stück und zeigte so abwechselnd Winkel 1 und Winkel 2 derselben Stelle. Jetzt liest sie wie der Export nur die Stücke des ersten Winkels laut Zelladresstabelle. Das gilt auch für Sprünge in der Zeitleiste, Standbilder und den Lautstärkeverlauf. Gemessen an einer DVD mit zwei Winkeln: vorher 96 Rücksprünge in den ersten 400 VOBUs, jetzt keiner.
+- Neu: `tests/probe.rs`, eine Untersuchung echter DVDs von Hand (`DVDMANAGER_PROBE=Laufwerk`).
+
 ## 1.0.058 · 2026-11-22 11:35
 
 - „Seiten“ (Ton auf beide Seiten legen) gilt jetzt für jeden Titel bzw. Eintrag getrennt statt für alle zugleich. Die Einstellung steht bei den übrigen Einstellungen des Titels (Bild, Tonspuren, Untertitel) und wird mit ihnen gespeichert; neue Einträge aus einem Titel übernehmen sie.

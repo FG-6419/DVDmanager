@@ -26,12 +26,41 @@ pub struct VobuReader {
     chunk: Vec<u8>,
     chunk_start: u64,
     chunk_count: u64,
+    /// Nur diese Bereiche (erster..=letzter Sektor, aufsteigend) lesen; leer: alles. Bei
+    /// Zellen mit mehreren Kamerawinkeln liegen die Stücke der Winkel abwechselnd
+    /// hintereinander, gelesen wird nur das eigene.
+    extents: Vec<(u64, u64)>,
 }
 
 impl VobuReader {
     pub fn new(reader: SpaceReader, start: u64, end: u64) -> Self {
         let end = end.min(reader.sectors());
-        Self { reader, pos: start, end, chunk: Vec::new(), chunk_start: 0, chunk_count: 0 }
+        Self { reader, pos: start, end, chunk: Vec::new(), chunk_start: 0, chunk_count: 0, extents: Vec::new() }
+    }
+
+    /// Liest nur in diesen Bereichen (siehe `extents`).
+    pub fn with_extents(mut self, extents: Vec<(u64, u64)>) -> Self {
+        self.extents = extents;
+        self
+    }
+
+    /// Ende des Bereichs, in dem `pos` liegt (ausschließlich); rückt `pos` sonst zum
+    /// nächsten Bereich vor.
+    fn extent_end(&mut self) -> u64 {
+        if self.extents.is_empty() {
+            return self.end;
+        }
+        let k = self.extents.partition_point(|e| e.1 < self.pos);
+        match self.extents.get(k) {
+            Some(&(a, b)) => {
+                self.pos = self.pos.max(a);
+                (b + 1).min(self.end)
+            }
+            None => {
+                self.pos = self.end;
+                self.end
+            }
+        }
     }
 
     pub fn seek(&mut self, start: u64, end: u64) {
@@ -59,7 +88,12 @@ impl VobuReader {
 
     /// Nächste VOBU als (Startsektor, Daten). Ungültige Sektoren davor werden übersprungen.
     pub fn next(&mut self) -> Res<Option<(u64, Vec<u8>)>> {
+        let mut stop = self.extent_end();
         while self.pos < self.end {
+            if self.pos >= stop {
+                stop = self.extent_end();
+                continue;
+            }
             let p = self.pos;
             if is_nav(self.sector(p)?) {
                 break;
@@ -73,7 +107,7 @@ impl VobuReader {
         let mut data = Vec::with_capacity(256 * SECTOR);
         data.extend_from_slice(self.sector(start)?);
         self.pos += 1;
-        while self.pos < self.end {
+        while self.pos < stop {
             let p = self.pos;
             let s = self.sector(p)?;
             if is_nav(s) {

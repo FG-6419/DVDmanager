@@ -22,6 +22,17 @@ pub struct Segment {
     pub ms: u64,
     /// Anfänge der VOBUs in diesem Bereich (aus der Adresstabelle), für genaue Sprünge.
     pub vobus: Vec<u32>,
+    /// Bei Zellen mit mehreren Kamerawinkeln: die Stücke des ersten Winkels (erster..=
+    /// letzter Sektor). Dazwischen liegen die der anderen Winkel. Leer: der ganze Bereich.
+    pub extents: Vec<(u32, u32)>,
+}
+
+impl Segment {
+    /// Leser für diesen Abschnitt ab Sektor `from`, nur über die eigenen Stücke.
+    pub fn vobu_reader(&self, reader: crate::dvd::source::SpaceReader, from: u64) -> VobuReader {
+        VobuReader::new(reader, from, u64::from(self.last) + 1)
+            .with_extents(self.extents.iter().map(|&(a, b)| (u64::from(a), u64::from(b))).collect())
+    }
 }
 
 #[derive(Clone)]
@@ -186,7 +197,7 @@ fn decode_vobus(source: &Source, segments: &[Segment], seg_base: &[f64], list: &
         let data = source
             .reader(seg.space)
             .ok()
-            .and_then(|r| VobuReader::new(r, u64::from(*sector), u64::from(seg.last) + 1).next().ok().flatten());
+            .and_then(|r| seg.vobu_reader(r, u64::from(*sector)).next().ok().flatten());
         let Some((_, data)) = data else {
             times.push((0.0, 0.0));
             continue;
@@ -307,7 +318,7 @@ pub fn audio_peaks(source: &Source, segments: &[Segment], track: &TrackChoice, p
     let per_sample = 1000.0 / 48_000.0;
     for (si, seg) in segments.iter().enumerate() {
         let Ok(reader) = source.reader(seg.space) else { continue };
-        let mut vr = VobuReader::new(reader, u64::from(seg.first), u64::from(seg.last) + 1);
+        let mut vr = seg.vobu_reader(reader, u64::from(seg.first));
         dec.flush();
         while let Ok(Some((_, data))) = vr.next() {
             // Läuft ein Export, warten (sonst kämpfen beide um das DVD-Laufwerk)
@@ -547,7 +558,7 @@ fn worker(
         }
         let seg = &segments[pos.seg];
         let Ok(reader) = source.reader(seg.space) else { return };
-        let mut vr = VobuReader::new(reader, pos.sector, u64::from(seg.last) + 1);
+        let mut vr = seg.vobu_reader(reader, pos.sector);
         let before: u64 = segments[..pos.seg].iter().map(|s| u64::from(s.last - s.first) + 1).sum();
 
         loop {
@@ -737,12 +748,21 @@ pub fn title_segments(disc: &Disc, title: usize, first_chapter: usize, last_chap
         .skip(first)
         .filter(|c| v.pgcs.get(c.pgc).and_then(|p| p.cells.get(c.cell_idx)).map(|x| x.block_mode < 2).unwrap_or(true))
         .filter(|c| c.last_sector >= c.first_sector)
-        .map(|c| Segment {
-            space: Space::title(t.vts),
-            first: c.first_sector,
-            last: c.last_sector,
-            ms: c.ms,
-            vobus: vobus_in(&v.admap, c.first_sector, c.last_sector),
+        .map(|c| {
+            let interleaved = v.pgcs.get(c.pgc).and_then(|p| p.cells.get(c.cell_idx)).is_some_and(|x| x.interleaved);
+            // Verschachtelte Zelle: nur ihre eigenen Stücke laut Zelladresstabelle
+            let mut extents: Vec<(u32, u32)> = if interleaved {
+                v.cells.iter().filter(|a| a.vob_id == c.vob_id && a.cell_id == c.cell_id && a.last >= a.start).map(|a| (a.start, a.last)).collect()
+            } else {
+                Vec::new()
+            };
+            extents.sort_unstable();
+            let vobus = if extents.is_empty() {
+                vobus_in(&v.admap, c.first_sector, c.last_sector)
+            } else {
+                extents.iter().flat_map(|&(a, b)| vobus_in(&v.admap, a, b)).collect()
+            };
+            Segment { space: Space::title(t.vts), first: c.first_sector, last: c.last_sector, ms: c.ms, vobus, extents }
         })
         .collect()
 }
@@ -756,5 +776,5 @@ pub fn menu_segments(disc: &Disc, vts: u8) -> Vec<Segment> {
     }
     let admap = if vts == 0 { &disc.vmg.menu_admap } else { disc.vts.get(&vts).map(|v| &v.menu_admap).unwrap_or(&disc.vmg.menu_admap) };
     let admap = if vts == 0 || disc.vts.contains_key(&vts) { admap.clone() } else { Vec::new() };
-    vec![Segment { space: Space::menu(vts), first: 0, last: total as u32 - 1, ms: 0, vobus: admap }]
+    vec![Segment { space: Space::menu(vts), first: 0, last: total as u32 - 1, ms: 0, vobus: admap, extents: Vec::new() }]
 }
