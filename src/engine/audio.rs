@@ -22,6 +22,7 @@ struct BusState {
     muted: bool,
     /// Blende des gezeigten Eintrags: (Blenden, sichtbarer Anfang, sichtbares Ende)
     fade: Option<(crate::engine::plan::Fades, f64, f64)>,
+    fade_inside: bool,
     /// Einen Kanal auf beide Seiten legen
     stereo: crate::engine::plan::StereoFix,
     clock: Option<f64>,
@@ -95,9 +96,13 @@ impl AudioBus {
         self.with(|s| s.muted = muted);
     }
 
-    /// Blende, mit der die Vorschau den Ton ein- und ausblendet.
-    pub fn set_fade(&self, fade: Option<(crate::engine::plan::Fades, f64, f64)>) {
-        self.with(|s| s.fade = fade);
+    /// Blende, mit der die Vorschau den Ton ein- und ausblendet. `inside_only`: nur
+    /// innerhalb des Schnitts (Ansicht „Ganzer Titel“), davor und dahinter voller Ton.
+    pub fn set_fade(&self, fade: Option<(crate::engine::plan::Fades, f64, f64)>, inside_only: bool) {
+        self.with(|s| {
+            s.fade = fade;
+            s.fade_inside = inside_only;
+        });
     }
 
     /// Kanal-Kopie der gehörten Spur; wirkt sofort auf den weiteren Ton.
@@ -252,9 +257,9 @@ mod player {
                         let _ = waveOutUnprepareHeader(hwo, &mut b.hdr, hdr_size);
                     }
                 }
-                let (fade, stereo) = bus.with(|s| {
+                let (fade, fade_inside, stereo) = bus.with(|s| {
                     fill(&mut s.chunks, cursor, BLOCK, &mut scratch);
-                    (s.fade, s.stereo)
+                    (s.fade, s.fade_inside, s.stereo)
                 });
                 stereo.apply_interleaved(&mut scratch);
                 if muted {
@@ -262,7 +267,8 @@ mod player {
                 } else if let Some((f, a, b)) = fade {
                     for (i, pair) in scratch.chunks_exact_mut(2).enumerate() {
                         let t = cursor + i as f64 * 1000.0 / RATE;
-                        if let Some((g, _)) = f.at(t, a, b) {
+                        let gain = if fade_inside { f.at_inside(t, a, b) } else { f.at(t, a, b) };
+                        if let Some((g, _)) = gain {
                             for v in pair {
                                 *v = (f32::from(*v) * g) as i16;
                             }

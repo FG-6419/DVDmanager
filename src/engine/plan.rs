@@ -214,6 +214,16 @@ impl Fades {
         (self.in_ms().min(half), self.out_ms().min(half))
     }
 
+    /// Wie [`Fades::at`], aber nur innerhalb von `start..=end`. Für die Vorschau des ganzen
+    /// Titels: Außerhalb des Schnitts läuft das Bild unverändert weiter, statt schwarz
+    /// oder weiß zu bleiben.
+    pub fn at_inside(&self, t: f64, start: f64, end: f64) -> Option<(f32, FadeKind)> {
+        if t < start || t > end {
+            return None;
+        }
+        self.at(t, start, end)
+    }
+
     /// Sichtbarkeit des Bildes (1 = voll, 0 = ganz Schwarz/Weiß) und Zielfarbe an einer
     /// Stelle `t` der Zeitachse des Eintrags, wenn der sichtbare Bereich `start..end` ist.
     /// `None`, wenn dort keine Blende wirkt.
@@ -832,6 +842,17 @@ mod fade_tests {
         assert!((a - 2_500.0 / 3_000.0).abs() < 1e-4);
         // Kurzer Bereich: jede Blende höchstens halb so lang
         assert_eq!(f.lens(0.0, 4_000.0), (1_000.0, 2_000.0));
+    }
+
+    #[test]
+    fn whole_title_view_outside_cut_is_untouched() {
+        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::Black, ms: 2_000, ms_out: 0, audio: true };
+        // Vor und hinter dem Schnitt: im Export ganz schwarz, in der Gesamtansicht unverändert
+        assert_eq!(f.at(500.0, 1_000.0, 9_000.0).map(|x| x.0), Some(0.0));
+        assert_eq!(f.at_inside(500.0, 1_000.0, 9_000.0), None);
+        assert_eq!(f.at_inside(9_500.0, 1_000.0, 9_000.0), None);
+        // Im Schnitt wie gehabt
+        assert_eq!(f.at_inside(2_000.0, 1_000.0, 9_000.0), f.at(2_000.0, 1_000.0, 9_000.0));
     }
 
     #[test]

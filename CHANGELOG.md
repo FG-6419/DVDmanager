@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.063 · 2026-11-24 16:52
+
+- Vorschau „Ganzer Titel“: Die Blende des gewählten Eintrags wirkt nur noch innerhalb seines Schnitts. Bisher blieb das Bild vor dem Schnittanfang bzw. hinter dem Schnittende ganz schwarz (oder weiß), mit „Ton mitblenden“ auch stumm, sodass es aussah, als bliebe die Wiedergabe stehen. „Nur Schnitt“, „Alle Schnitte“ und der Export sind unverändert.
+
 ## 1.0.062 · 2026-11-24 13:55
 
 - Blenden: Ein- und Ausblenden haben jetzt jeweils eine eigene Dauer (0,2 bis 5 s). Das Feld steht direkt rechts neben der jeweiligen Blendenart und erscheint nur, wenn dort eine Blende gewählt ist; die gemeinsame Zeile „Dauer“ entfällt. Ältere Projekte behalten ihre bisherige Dauer für beide Blenden. „Für alle Einträge übernehmen“ überträgt beide Zeiten.

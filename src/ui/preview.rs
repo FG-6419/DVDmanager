@@ -1717,7 +1717,7 @@ impl App {
             _ => None,
         };
         if let Some(bus) = self.preview.audio.as_ref() {
-            bus.set_fade(fade_spec.filter(|f| f.0.audio));
+            bus.set_fade(fade_spec.filter(|f| f.0.audio), window.is_none());
             // Kanal-Kopie der gehörten Spur, so wie sie ausgegeben wird
             // Quelle ohne eigenen Eintrag (Selection::Source): wie auf der DVD
             let fix = match (strip_track.filter(|t| t.channels == 2), self.preview_sel()) {
@@ -1727,6 +1727,8 @@ impl App {
             bus.set_stereo(fix);
         }
         let fade_overlay = match (fade_spec, self.preview.current_ms()) {
+            // „Ganzer Titel“: vor und hinter dem Schnitt das Bild unverändert zeigen
+            (Some((f, a, b)), Some(now)) if window.is_none() => f.at_inside(now as f64, a, b),
             (Some((f, a, b)), Some(now)) => f.at(now as f64, a, b),
             _ => None,
         };
