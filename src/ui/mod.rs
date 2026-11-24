@@ -1348,6 +1348,7 @@ impl App {
             ("scenes", 30) => {
                 if let Some(dlg) = self.scene_dlg.as_mut() {
                     dlg.deselect(1);
+                    dlg.scrub_first();
                 }
             }
             ("split", 5) => {

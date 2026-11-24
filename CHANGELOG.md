@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.061 · 2026-11-24 11:33
+
+- Szenen erkennen: Unter jedem Vorschaubild liegt jetzt ein Schieber, mit dem man durch die ganze Szene fahren kann; rechts neben dem Namen steht die Stelle in der Szene. Das Mausrad über Bild oder Schieber fährt ebenfalls durch die Szene (je Rastung etwa ein Vierzigstel der Szene, mindestens ein Bild, höchstens zwei Sekunden; mit Umschalt genau ein Bild), die Liste rollt dabei nicht mit. Ein Hintergrund-Thread dekodiert immer nur die zuletzt gewünschte Stelle, so bleibt das Schieben auch vom DVD-Laufwerk flüssig. Die Endlosschleife beim Darüberfahren entfällt; ein Klick aufs Bild wählt die Szene wie bisher.
+
 ## 1.0.060 · 2026-11-23 18:08
 
 - Kamerawinkel wählen: Hat ein Titel mehrere Winkel, zeigen seine Einstellungen über TON den Abschnitt „KAMERAWINKEL“ mit „Winkel 1“, „Winkel 2“ usw. Die Wahl gilt je Titel bzw. Eintrag und wird im Projekt gespeichert.

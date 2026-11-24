@@ -30,7 +30,11 @@ const THUMB_W: usize = 128;
 
 /// Verkleinert ein RGBA-Bild auf Vorschaugröße (Mittelwert über Blöcke).
 fn shrink(rgba: &[u8], w: usize, h: usize, aspect: f32) -> ColorImage {
-    let tw = THUMB_W;
+    shrink_to(rgba, w, h, aspect, THUMB_W)
+}
+
+/// Wie `shrink`, mit eigener Zielbreite.
+fn shrink_to(rgba: &[u8], w: usize, h: usize, aspect: f32, tw: usize) -> ColorImage {
     let th = ((tw as f32 / aspect.max(0.5)).round() as usize).max(8);
     let mut out = Vec::with_capacity(tw * th * 4);
     for y in 0..th {
@@ -287,6 +291,96 @@ impl StripThumbs {
             g.want = want;
             cv.notify_one();
         }
+    }
+}
+
+/// Bilder für Schieber unter Vorschaubildern (Szenen erkennen): ein Hintergrund-Thread
+/// dekodiert immer nur die zuletzt gewünschte Stelle; ältere Wünsche entfallen, so bleibt
+/// das Schieben auch auf einem DVD-Laufwerk flüssig. Je Kachel bleibt das letzte Bild.
+pub struct Scrubber {
+    slot: std::sync::Arc<(std::sync::Mutex<Option<(usize, f64)>>, std::sync::Condvar)>,
+    rx: Receiver<(usize, f64, ColorImage)>,
+    images: HashMap<usize, (f64, TextureHandle)>,
+    /// Zuletzt gewünschte Stelle je Kachel
+    wanted: HashMap<usize, f64>,
+}
+
+/// Breite der Bilder beim Schieben (etwas größer als die kleinen Vorschaubilder)
+const SCRUB_W: usize = 256;
+
+impl Scrubber {
+    pub fn new(ctx: egui::Context, source: Source, segments: Vec<Segment>) -> Self {
+        let slot = std::sync::Arc::new((std::sync::Mutex::new(None::<(usize, f64)>), std::sync::Condvar::new()));
+        let (tx, rx) = channel();
+        let s2 = slot.clone();
+        std::thread::spawn(move || loop {
+            let job = {
+                let (m, cv) = &*s2;
+                let Ok(mut g) = m.lock() else { return };
+                while g.is_none() {
+                    // Dialog zu: nur noch dieser Thread hält den Platz
+                    if std::sync::Arc::strong_count(&s2) <= 1 {
+                        return;
+                    }
+                    g = match cv.wait_timeout(g, Duration::from_millis(500)) {
+                        Ok((g, _)) => g,
+                        Err(_) => return,
+                    };
+                }
+                g.take()
+            };
+            let Some((k, ms)) = job else { continue };
+            discslim::dvd::source::yield_to_foreground(&mut || false);
+            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preview::still(&source, &segments, ms, true))).ok().flatten();
+            if let Some(f) = frame {
+                let img = shrink_to(&f.rgba, f.width, f.height, f.aspect, SCRUB_W);
+                if tx.send((k, ms, img)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { slot, rx, images: HashMap::new(), wanted: HashMap::new() }
+    }
+
+    /// Fertige Bilder übernehmen; einmal je Frame aufrufen.
+    pub fn pump(&mut self, ctx: &egui::Context) {
+        while let Ok((k, ms, img)) = self.rx.try_recv() {
+            match self.images.get_mut(&k) {
+                Some((at, t)) => {
+                    *at = ms;
+                    t.set(img, TextureOptions::LINEAR);
+                }
+                None => {
+                    let t = ctx.load_texture(format!("schieber-{k}"), img, TextureOptions::LINEAR);
+                    self.images.insert(k, (ms, t));
+                }
+            }
+        }
+    }
+
+    /// Bild der Kachel `k` an der Stelle `ms` anfordern (ersetzt frühere Wünsche).
+    pub fn request(&mut self, k: usize, ms: f64) {
+        if self.wanted.get(&k) == Some(&ms) {
+            return;
+        }
+        self.wanted.insert(k, ms);
+        let (m, cv) = &*self.slot;
+        if let Ok(mut g) = m.lock() {
+            *g = Some((k, ms));
+            cv.notify_one();
+        }
+    }
+
+    /// Letztes Bild der Kachel `k` (auch wenn das gewünschte noch dekodiert wird).
+    pub fn texture(&self, k: usize) -> Option<egui::TextureId> {
+        self.images.get(&k).map(|(_, t)| t.id())
+    }
+
+    /// Alle Bilder verwerfen (neue Einteilung der Szenen).
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.wanted.clear();
     }
 }
 

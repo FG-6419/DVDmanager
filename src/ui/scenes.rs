@@ -15,7 +15,7 @@ use discslim::engine::scenes::{scan, split_entry, SceneScan};
 
 use super::dialogs::{modal, progress_bar};
 use super::style::{self, primary_button, semibold, soft_button};
-use super::thumbs::HoverLoop;
+use super::thumbs::Scrubber;
 use super::{App, Selection};
 
 pub(super) struct SceneDialog {
@@ -30,11 +30,20 @@ pub(super) struct SceneDialog {
     /// Auswahl je Szene, gültig für die Szenenanfänge in `chosen_for`
     chosen: Vec<bool>,
     chosen_for: Vec<u64>,
+    /// Stelle des Schiebers je Szene (ms im Eintrag); None: Standardbild
+    pos: Vec<Option<u64>>,
+    /// Bilder für die Schieber, sobald die Analyse fertig ist
+    scrub: Option<Scrubber>,
 }
 
-/// Kennung der Vorschauschleife für Szene k (getrennt von denen der Einträge).
-fn loop_key(k: usize) -> (usize, u8) {
-    (usize::MAX - k, 9)
+/// Wie weit ein Mausrad-Schritt in der Szene fährt: etwa ein Vierzigstel der Szene, mindestens
+/// ein Bild, höchstens zwei Sekunden. Mit Umschalt genau ein Bild.
+fn wheel_step_ms(len: u64, fine: bool) -> u64 {
+    if fine {
+        40
+    } else {
+        (len / 40).clamp(40, 2_000)
+    }
 }
 
 impl SceneDialog {
@@ -43,6 +52,16 @@ impl SceneDialog {
     pub(super) fn wait_for_result(&mut self) {
         if let Ok(r) = self.rx.recv() {
             self.result = Some(r);
+        }
+    }
+
+    /// Nur für Prüfbilder: setzt den Schieber der ersten Szene auf 3 Sekunden.
+    #[cfg(debug_assertions)]
+    pub(super) fn scrub_first(&mut self) {
+        if let Some(Ok(scan)) = &self.result {
+            if let Some(p) = self.pos.first_mut() {
+                *p = Some(scan.start_ms + 3_000);
+            }
         }
     }
 
@@ -89,6 +108,8 @@ impl App {
             exact,
             chosen: Vec::new(),
             chosen_for: Vec::new(),
+            pos: Vec::new(),
+            scrub: None,
         });
     }
 
@@ -181,7 +202,19 @@ impl App {
                     if dlg.chosen_for != cuts || dlg.chosen.len() != scenes.len() {
                         dlg.chosen = vec![true; scenes.len()];
                         dlg.chosen_for = cuts.clone();
+                        dlg.pos = vec![None; scenes.len()];
+                        if let Some(s) = dlg.scrub.as_mut() {
+                            s.clear();
+                        }
                     }
+                    let scrub = dlg.scrub.get_or_insert_with(|| {
+                        Scrubber::new(
+                            ui.ctx().clone(),
+                            disc.source.clone(),
+                            title_segments_at(&disc, entry.title, entry.first_chapter, entry.last_chapter, entry.settings.angle),
+                        )
+                    });
+                    scrub.pump(ui.ctx());
                     let n_sel = dlg.chosen.iter().filter(|c| **c).count();
 
                     ui.horizontal(|ui| {
@@ -203,11 +236,13 @@ impl App {
                     });
                     ui.add_space(6.0);
 
-                    // Kacheln: Vorschaubild, unter der Maus läuft die Szene ab; Klick wählt.
+                    // Kacheln: Vorschaubild, darunter ein Schieber, um durch die Szene zu
+                    // fahren (auch mit dem Mausrad über dem Bild); Klick aufs Bild wählt.
                     let seg = || title_segments_at(&disc, entry.title, entry.first_chapter, entry.last_chapter, entry.settings.angle);
                     let cols = 4usize;
                     let gap = 10.0;
-                    egui::ScrollArea::vertical().id_salt("szenen-kacheln").max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
+                    let slider_h = 20.0;
+                    egui::ScrollArea::vertical().id_salt("szenen-kacheln").max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                         let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
                         let img_h = (w * 9.0 / 16.0).round();
                         for (row_i, row) in scenes.chunks(cols).enumerate() {
@@ -216,28 +251,68 @@ impl App {
                                 for (c, &(a, b)) in row.iter().enumerate() {
                                     let k = row_i * cols + c;
                                     let on = dlg.chosen[k];
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, img_h + 40.0), egui::Sense::click());
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, img_h + slider_h + 40.0), egui::Sense::hover());
                                     let img = Rect::from_min_size(rect.min, Vec2::new(w, img_h));
-                                    let painter = ui.painter_at(rect);
-                                    painter.rect_filled(img, CornerRadius::same(6), p.screen);
-                                    let mut tex = None;
+                                    let resp = ui.interact(img, ui.scope_id().with(("szene", k)), egui::Sense::click());
+                                    let default_at = a + ((b - a) / 2).min(1_500);
+                                    let last_ms = b.saturating_sub(40).max(a);
+                                    let mut at = dlg.pos[k].unwrap_or(default_at);
+                                    let slider_rect = Rect::from_min_size(egui::pos2(rect.left(), img.bottom() + 2.0), Vec2::new(w, slider_h));
                                     if resp.hovered() {
-                                        let range = (a as f64, (a as f64 + 6_000.0).min(b as f64));
-                                        if self.hover_loop.as_ref().is_none_or(|l| l.key != loop_key(k)) {
-                                            self.hover_loop = Some(HoverLoop::start(loop_key(k), disc.source.clone(), seg(), range));
-                                        }
-                                        if let Some(l) = self.hover_loop.as_mut() {
-                                            l.seen_this_frame = true;
-                                            tex = l.texture();
-                                        }
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    if tex.is_none() {
-                                        let at = a + ((b - a) / 2).min(1_500);
-                                        if let Some(th) = self.thumbs.as_mut() {
-                                            tex = th.get((entry.title, entry.first_chapter, entry.last_chapter, at), &disc.source, seg);
+                                    // Mausrad über Bild oder Schieber: durch die Szene fahren (statt die Liste zu rollen)
+                                    if ui.rect_contains_pointer(img.union(slider_rect)) {
+                                        // Rastungen aus den rohen Rad-Ereignissen (Umschalt dreht bei egui auf waagerecht)
+                                        let (notches, fine) = ui.input(|i| {
+                                            let mut n = 0.0f32;
+                                            for e in &i.raw.events {
+                                                if let egui::Event::MouseWheel { unit, delta, .. } = e {
+                                                    let d = delta.y + delta.x;
+                                                    n += match unit {
+                                                        egui::MouseWheelUnit::Point => d / 50.0,
+                                                        egui::MouseWheelUnit::Line => d,
+                                                        egui::MouseWheelUnit::Page => d * 10.0,
+                                                    };
+                                                }
+                                            }
+                                            (n, i.modifiers.shift)
+                                        });
+                                        // Die Liste rollt unter dem Bild nicht mit
+                                        ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+                                        if notches != 0.0 {
+                                            let notches = if notches.abs() < 1.0 { notches.signum() } else { notches.round().clamp(-10.0, 10.0) };
+                                            let step = wheel_step_ms(b - a, fine) as f64;
+                                            // Rad nach unten: weiter in der Szene
+                                            let t = (at as f64 - notches as f64 * step).clamp(a as f64, last_ms as f64);
+                                            at = t as u64;
+                                            dlg.pos[k] = Some(at);
                                         }
                                     }
+                                    // Schieber unter dem Bild
+                                    let mut v = at as f64;
+                                    // Eigener Bereich, der die Anordnung der Kacheln nicht verschiebt
+                                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slider_rect).layout(Layout::left_to_right(Align::Center)));
+                                    child.spacing_mut().slider_width = w - 2.0;
+                                    let sresp = child.add(
+                                        egui::Slider::new(&mut v, a as f64..=last_ms.max(a + 1) as f64).show_value(false).trailing_fill(true),
+                                    );
+                                    if sresp.changed() {
+                                        at = v as u64;
+                                        dlg.pos[k] = Some(at);
+                                    }
+                                    let mut tex = None;
+                                    if dlg.pos[k].is_some() {
+                                        scrub.request(k, at as f64);
+                                        tex = scrub.texture(k);
+                                    }
+                                    if tex.is_none() {
+                                        if let Some(th) = self.thumbs.as_mut() {
+                                            tex = th.get((entry.title, entry.first_chapter, entry.last_chapter, default_at), &disc.source, seg);
+                                        }
+                                    }
+                                    let painter = ui.painter_at(rect);
+                                    painter.rect_filled(img, CornerRadius::same(6), p.screen);
                                     if let Some(t) = tex {
                                         let tint = if on { Color32::WHITE } else { Color32::from_gray(170) };
                                         painter.image(t, img, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
@@ -255,15 +330,26 @@ impl App {
                                         Color32::WHITE,
                                     );
                                     let text_col = if on { p.text } else { p.faint };
+                                    let text_top = img.bottom() + slider_h + 4.0;
                                     painter.text(
-                                        egui::pos2(rect.left() + 2.0, img.bottom() + 12.0),
+                                        egui::pos2(rect.left() + 2.0, text_top + 8.0),
                                         Align2::LEFT_CENTER,
                                         trf!("Szene {}", "Scene {}", k + 1),
                                         FontId::new(13.5, semibold()),
                                         text_col,
                                     );
+                                    // Rechts daneben: Stelle des Schiebers in der Szene
+                                    if dlg.pos[k].is_some() {
+                                        painter.text(
+                                            egui::pos2(rect.right() - 2.0, text_top + 8.0),
+                                            Align2::RIGHT_CENTER,
+                                            discslim::i18n::decimal(format!("{:.1} s", (at - a) as f64 / 1000.0)),
+                                            FontId::proportional(12.0),
+                                            p.accent,
+                                        );
+                                    }
                                     painter.text(
-                                        egui::pos2(rect.left() + 2.0, img.bottom() + 30.0),
+                                        egui::pos2(rect.left() + 2.0, text_top + 26.0),
                                         Align2::LEFT_CENTER,
                                         format!("{} · {}", fmt_time(a), discslim::i18n::decimal(format!("{:.1} s", (b - a) as f64 / 1000.0))),
                                         FontId::proportional(12.0),
