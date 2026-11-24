@@ -83,6 +83,10 @@ fn is_zero(v: &u8) -> bool {
     *v == 0
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 pub fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
     f.iter().all(|s| !s.is_on())
 }
@@ -174,8 +178,12 @@ pub enum FadeKind {
 pub struct Fades {
     pub fade_in: FadeKind,
     pub fade_out: FadeKind,
-    /// Dauer jeder Blende in Millisekunden (0 = Standard)
+    /// Dauer der Einblende in Millisekunden (0 = Standard)
     pub ms: u32,
+    /// Dauer der Ausblende in Millisekunden (0 = wie die Einblende, so bleiben ältere
+    /// Projekte mit nur einer Dauer gleich)
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ms_out: u32,
     /// Ton mit ein- und ausblenden (sonst läuft er in voller Lautstärke weiter)
     #[serde(default)]
     pub audio: bool,
@@ -189,22 +197,35 @@ impl Fades {
         self.fade_in != FadeKind::None || self.fade_out != FadeKind::None
     }
 
-    pub fn duration_ms(&self) -> f64 {
+    /// Eingestellte Dauer der Einblende.
+    pub fn in_ms(&self) -> f64 {
         f64::from(if self.ms == 0 { FADE_DEFAULT_MS } else { self.ms })
+    }
+
+    /// Eingestellte Dauer der Ausblende.
+    pub fn out_ms(&self) -> f64 {
+        if self.ms_out == 0 { self.in_ms() } else { f64::from(self.ms_out) }
+    }
+
+    /// Wirksame Längen von Ein- und Ausblende im sichtbaren Bereich `start..end`: jede
+    /// höchstens halb so lang wie der Bereich.
+    pub fn lens(&self, start: f64, end: f64) -> (f64, f64) {
+        let half = ((end - start) / 2.0).max(1.0);
+        (self.in_ms().min(half), self.out_ms().min(half))
     }
 
     /// Sichtbarkeit des Bildes (1 = voll, 0 = ganz Schwarz/Weiß) und Zielfarbe an einer
     /// Stelle `t` der Zeitachse des Eintrags, wenn der sichtbare Bereich `start..end` ist.
     /// `None`, wenn dort keine Blende wirkt.
     pub fn at(&self, t: f64, start: f64, end: f64) -> Option<(f32, FadeKind)> {
-        let d = self.duration_ms().min(((end - start) / 2.0).max(1.0));
+        let (d_in, d_out) = self.lens(start, end);
         let mut out: Option<(f32, FadeKind)> = None;
-        if self.fade_in != FadeKind::None && t < start + d {
-            let a = ((t - start) / d).clamp(0.0, 1.0) as f32;
+        if self.fade_in != FadeKind::None && t < start + d_in {
+            let a = ((t - start) / d_in).clamp(0.0, 1.0) as f32;
             out = Some((a, self.fade_in));
         }
-        if self.fade_out != FadeKind::None && t > end - d {
-            let a = ((end - t) / d).clamp(0.0, 1.0) as f32;
+        if self.fade_out != FadeKind::None && t > end - d_out {
+            let a = ((end - t) / d_out).clamp(0.0, 1.0) as f32;
             if out.is_none_or(|o| a < o.0) {
                 out = Some((a, self.fade_out));
             }
@@ -794,5 +815,29 @@ pub fn fmt_size(sectors: f64) -> String {
         format!("{mb:.0} MB")
     } else {
         crate::i18n::decimal(format!("{mb:.1} MB"))
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    #[test]
+    fn separate_fade_durations() {
+        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_000, ms_out: 3_000, audio: false };
+        assert_eq!(f.lens(0.0, 20_000.0), (1_000.0, 3_000.0));
+        assert_eq!(f.at(5_000.0, 0.0, 20_000.0), None);
+        let (a, k) = f.at(17_500.0, 0.0, 20_000.0).unwrap();
+        assert_eq!(k, FadeKind::White);
+        assert!((a - 2_500.0 / 3_000.0).abs() < 1e-4);
+        // Kurzer Bereich: jede Blende höchstens halb so lang
+        assert_eq!(f.lens(0.0, 4_000.0), (1_000.0, 2_000.0));
+    }
+
+    #[test]
+    fn old_projects_keep_one_duration() {
+        let f: Fades = serde_json::from_str(r#"{"fade_in":"Black","fade_out":"Black","ms":2000,"audio":true}"#).unwrap();
+        assert_eq!((f.in_ms(), f.out_ms()), (2_000.0, 2_000.0));
+        assert!(!serde_json::to_string(&f).unwrap().contains("ms_out"));
     }
 }

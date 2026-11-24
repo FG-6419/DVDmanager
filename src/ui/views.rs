@@ -1513,10 +1513,18 @@ impl App {
         let Some(e) = self.plan.reauthor.get_mut(i) else { return };
         let fade = &mut e.fade;
         ui.label(RichText::new(tr!("Blende", "Fade")).family(semibold()).size(13.0).color(p.muted));
-        for (label, value, id) in [
+        // Bisher galt eine Dauer für beide Blenden. Ab jetzt hat jede ihre eigene; die
+        // Ausblende übernimmt beim ersten Ändern die alte gemeinsame Dauer.
+        let (in_ms, out_ms) = (fade.in_ms(), fade.out_ms());
+        let mut secs = [in_ms / 1000.0, out_ms / 1000.0];
+        let mut changed = [false, false];
+        for (n, (label, value, id)) in [
             (tr!("Einblenden", "Fade in"), &mut fade.fade_in, "blende-an"),
             (tr!("Ausblenden", "Fade out"), &mut fade.fade_out, "blende-ab"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             ui.horizontal(|ui| {
                 ui.add_sized([86.0, 24.0], egui::Label::new(RichText::new(label).color(p.muted)));
                 let current = kinds.iter().find(|k| k.0 == *value).map(|k| k.1).unwrap_or("");
@@ -1525,21 +1533,29 @@ impl App {
                         ui.selectable_value(value, k, name);
                     }
                 });
-            });
-        }
-        if fade.is_active() {
-            ui.horizontal(|ui| {
-                ui.add_sized([86.0, 24.0], egui::Label::new(RichText::new(tr!("Dauer", "Duration")).color(p.muted)));
-                let mut secs = fade.duration_ms() / 1000.0;
-                let dv = egui::DragValue::new(&mut secs)
-                    .range(0.2..=5.0)
-                    .speed(0.05)
-                    .custom_formatter(|v, _| discslim::i18n::decimal(format!("{v:.1} s")))
-                    .custom_parser(|s| s.trim().trim_end_matches('s').trim().replace(',', ".").parse().ok());
-                if ui.add(dv).changed() {
-                    fade.ms = (secs * 1000.0).round() as u32;
+                if *value != FadeKind::None {
+                    let dv = egui::DragValue::new(&mut secs[n])
+                        .range(0.2..=5.0)
+                        .speed(0.05)
+                        .custom_formatter(|v, _| discslim::i18n::decimal(format!("{v:.1} s")))
+                        .custom_parser(|s| s.trim().trim_end_matches('s').trim().replace(',', ".").parse().ok());
+                    let r = ui.add(dv).on_hover_text(if n == 0 {
+                        tr!("Dauer der Einblende", "Fade-in duration")
+                    } else {
+                        tr!("Dauer der Ausblende", "Fade-out duration")
+                    });
+                    changed[n] = r.changed();
                 }
             });
+        }
+        if changed[0] {
+            fade.ms_out = out_ms.round() as u32; // Ausblende behält ihre Dauer
+            fade.ms = (secs[0] * 1000.0).round() as u32;
+        }
+        if changed[1] {
+            fade.ms_out = (secs[1] * 1000.0).round() as u32;
+        }
+        if fade.is_active() {
             style::check(ui, &p, &mut fade.audio, tr!("Ton mit ein- und ausblenden", "Fade the audio as well"));
             ui.label(
                 RichText::new(if fade.audio {

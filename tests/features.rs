@@ -634,7 +634,8 @@ fn fades_at_cut_points() {
     for (exact, audio) in [(true, true), (false, true), (true, false)] {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
         e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact };
-        e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_500, audio };
+        // Einblende 1,5 s, Ausblende 3 s
+        e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_500, ms_out: 3_000, audio };
         let mut plan = Plan::new(NO_TARGET);
         plan.mode = Mode::Reauthor;
         plan.reauthor.push(e);
@@ -678,6 +679,11 @@ fn fades_at_cut_points() {
         assert!(first < 30.0, "Anfang nicht schwarz: {first}");
         assert!(quarter > first + 10.0 && quarter < mid, "Einblenden fehlt: {quarter}");
         assert!(end > 200.0, "Ende nicht weiß: {end}");
+        // 2 s vor dem Ende läuft nur die längere Ausblende schon (1,5 s wäre dort noch nicht)
+        let late = brightness(&re, 0, len - 2_000.0);
+        let late_ref = brightness(&disc, ti, cut_in as f64 + len - 2_000.0);
+        println!("2 s vor Ende: {late:.0} (Quelle {late_ref:.0})");
+        assert!(late > late_ref + 10.0, "Ausblende-Dauer nicht getrennt: {late} statt über {late_ref}");
         if !audio {
             // Ton-Blende nicht zugeschaltet: Ton in voller Lautstärke bis zum Rand
             assert!(a_first > 2_500.0 && a_end > 2_500.0, "Ton geblendet, obwohl abgeschaltet: {a_first} / {a_end}");

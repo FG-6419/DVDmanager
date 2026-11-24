@@ -436,7 +436,7 @@ fn entry_stream_raw<'a>(
     let total_ms = crate::engine::plan::entry_duration_ms(disc, entry);
     let vis_start = cut_in as f64;
     let vis_end = cut_out.min(total_ms) as f64;
-    let fade_len = fades.duration_ms().min(((vis_end - vis_start) / 2.0).max(1.0));
+    let (fade_in_len, fade_out_len) = fades.lens(vis_start, vis_end);
     let mut after_fade_in = false;
     // Ton im Blendenbereich: VOBUs werden gesammelt, weil Tonrahmen über VOBU-Grenzen
     // reichen und der Ton gegenüber dem Bild versetzt gemultiplext ist.
@@ -522,10 +522,10 @@ fn entry_stream_raw<'a>(
                 // Einblenden auch noch die nächste, damit sie sich nicht auf ein
                 // abgedunkeltes Bild davor bezieht.
                 let in_fade = fades.is_active()
-                    && ((fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_len)
-                        || (fades.fade_out != FadeKind::None && (t1 as f64) > vis_end - fade_len));
+                    && ((fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_in_len)
+                        || (fades.fade_out != FadeKind::None && (t1 as f64) > vis_end - fade_out_len));
                 let settle = !in_fade && after_fade_in;
-                after_fade_in = in_fade && fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_len;
+                after_fade_in = in_fade && fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_in_len;
                 let mut item = None;
                 if head || tail || in_fade || settle {
                     let from = head.then(|| (cut_in - t0) as f64);
@@ -560,8 +560,8 @@ fn entry_stream_raw<'a>(
                         || (t1 as f64) > vis_end - DECLICK_MS - AUDIO_MARGIN_MS);
                 let audio_zone = edge_zone
                     || (fade_audio_on
-                        && ((fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_len + AUDIO_MARGIN_MS)
-                            || (fades.fade_out != FadeKind::None && (t1 as f64) > vis_end - fade_len - AUDIO_MARGIN_MS)));
+                        && ((fades.fade_in != FadeKind::None && (t0 as f64) < vis_start + fade_in_len + AUDIO_MARGIN_MS)
+                            || (fades.fade_out != FadeKind::None && (t1 as f64) > vis_end - fade_out_len - AUDIO_MARGIN_MS)));
                 if !audio_zone {
                     flush_held(&mut held, &audio_gain, &mut sink)?;
                 }

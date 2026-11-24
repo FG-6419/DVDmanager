@@ -1321,6 +1321,7 @@ impl App {
                         fade_in: discslim::engine::plan::FadeKind::Black,
                         fade_out: discslim::engine::plan::FadeKind::White,
                         ms: 1_500,
+                        ms_out: 3_000,
                         audio: false,
                     };
                     self.plan.reauthor.push(e);

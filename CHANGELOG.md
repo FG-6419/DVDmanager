@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.062 · 2026-11-24 13:55
+
+- Blenden: Ein- und Ausblenden haben jetzt jeweils eine eigene Dauer (0,2 bis 5 s). Das Feld steht direkt rechts neben der jeweiligen Blendenart und erscheint nur, wenn dort eine Blende gewählt ist; die gemeinsame Zeile „Dauer“ entfällt. Ältere Projekte behalten ihre bisherige Dauer für beide Blenden. „Für alle Einträge übernehmen“ überträgt beide Zeiten.
+
 ## 1.0.061 · 2026-11-24 11:33
 
 - Szenen erkennen: Unter jedem Vorschaubild liegt jetzt ein Schieber, mit dem man durch die ganze Szene fahren kann; rechts neben dem Namen steht die Stelle in der Szene. Das Mausrad über Bild oder Schieber fährt ebenfalls durch die Szene (je Rastung etwa ein Vierzigstel der Szene, mindestens ein Bild, höchstens zwei Sekunden; mit Umschalt genau ein Bild), die Liste rollt dabei nicht mit. Ein Hintergrund-Thread dekodiert immer nur die zuletzt gewünschte Stelle, so bleibt das Schieben auch vom DVD-Laufwerk flüssig. Die Endlosschleife beim Darüberfahren entfällt; ein Klick aufs Bild wählt die Szene wie bisher.
