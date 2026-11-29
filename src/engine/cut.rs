@@ -447,8 +447,10 @@ fn entry_stream_raw<'a>(
     // vor der Schnittmarke und endet dahinter. Werden beim Durchlauf gesetzt.
     let out_start = std::cell::Cell::new(f64::NAN);
     let out_end = std::cell::Cell::new(vis_end);
+    // Mit Tonversatz liegt der Ton später auf der Zeitachse: die Blende folgt dem Bild.
+    let delay = f64::from(entry.settings.audio_delay_ms.clamp(-crate::engine::plan::AUDIO_DELAY_MAX_MS, crate::engine::plan::AUDIO_DELAY_MAX_MS));
     let audio_gain = |t: f64| {
-        let mut g = if fade_audio_on { fades.at(t, vis_start, vis_end).map(|(a, _)| a).unwrap_or(1.0) } else { 1.0 };
+        let mut g = if fade_audio_on { fades.at(t + delay, vis_start, vis_end).map(|(a, _)| a).unwrap_or(1.0) } else { 1.0 };
         if declick {
             // Kurze Rampe an beiden Rändern: kein harter Sprung im Ton an der Schnittstelle
             let start = if out_start.get().is_nan() { vis_start } else { out_start.get() };

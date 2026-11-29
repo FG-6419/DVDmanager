@@ -89,7 +89,9 @@ pub fn spawn(
     seek_id: u64,
     audio: AudioSetup,
 ) -> PreviewHandle {
-    let (ftx, frames) = sync_channel(12);
+    // Etwa eine Sekunde Vorlauf: Bei Ton, der vorgezogen wird (Tonversatz), muss er
+    // so weit voraus dekodiert sein.
+    let (ftx, frames) = sync_channel(26);
     let (cmd, crx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

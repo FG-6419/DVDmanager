@@ -23,6 +23,8 @@ struct BusState {
     /// Blende des gezeigten Eintrags: (Blenden, sichtbarer Anfang, sichtbares Ende)
     fade: Option<(crate::engine::plan::Fades, f64, f64)>,
     fade_inside: bool,
+    /// Tonversatz (ms): positiv = Ton später als das Bild
+    delay_ms: f64,
     /// Einen Kanal auf beide Seiten legen
     stereo: crate::engine::plan::StereoFix,
     clock: Option<f64>,
@@ -103,6 +105,11 @@ impl AudioBus {
             s.fade = fade;
             s.fade_inside = inside_only;
         });
+    }
+
+    /// Tonversatz in Millisekunden (positiv: Ton später); wirkt sofort auf den weiteren Ton.
+    pub fn set_delay(&self, ms: i32) {
+        self.with(|s| s.delay_ms = f64::from(ms));
     }
 
     /// Kanal-Kopie der gehörten Spur; wirkt sofort auf den weiteren Ton.
@@ -258,7 +265,8 @@ mod player {
                     }
                 }
                 let (fade, fade_inside, stereo) = bus.with(|s| {
-                    fill(&mut s.chunks, cursor, BLOCK, &mut scratch);
+                    // Die Uhr bleibt beim Bild; gespielt wird der Ton von `delay` früher
+                    fill(&mut s.chunks, cursor - s.delay_ms, BLOCK, &mut scratch);
                     (s.fade, s.fade_inside, s.stereo)
                 });
                 stereo.apply_interleaved(&mut scratch);

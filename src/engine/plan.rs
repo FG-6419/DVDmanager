@@ -77,6 +77,17 @@ pub struct ItemSettings {
     /// Neu-Zusammenstellen; die ganze DVD behält alle Winkel.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: u8,
+    /// Tonversatz in Millisekunden: positiv = Ton später (eilt nach), negativ = früher.
+    /// Gilt für alle Tonspuren des Titels bzw. Eintrags.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub audio_delay_ms: i32,
+}
+
+/// Größter einstellbarer Tonversatz (Millisekunden, je Richtung).
+pub const AUDIO_DELAY_MAX_MS: i32 = 1_000;
+
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -93,7 +104,7 @@ pub fn no_stereo_fix(f: &[StereoFix; 8]) -> bool {
 
 impl Default for ItemSettings {
     fn default() -> Self {
-        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32], stereo: [StereoFix::Off; 8], angle: 0 }
+        Self { video: VideoMode::Keep, smoothing: Smoothing::Off, audio: [true; 8], subs: [true; 32], stereo: [StereoFix::Off; 8], angle: 0, audio_delay_ms: 0 }
     }
 }
 
@@ -387,6 +398,8 @@ pub struct CellDecision {
     pub keep_sub: [bool; 32],
     /// Kanal-Kopie je Tonspur (wird nach dem Schreiben angewandt)
     pub stereo: [StereoFix; 8],
+    /// Tonversatz (ms), wird auf die Zeitstempel der Tonpakete gerechnet
+    pub audio_delay_ms: i32,
 }
 
 impl CellDecision {
@@ -397,6 +410,7 @@ impl CellDecision {
             keep_audio: [true; 8],
             keep_sub: [true; 32],
             stereo: [StereoFix::Off; 8],
+            audio_delay_ms: 0,
         }
     }
 
@@ -407,6 +421,7 @@ impl CellDecision {
             keep_audio: s.audio,
             keep_sub: s.subs,
             stereo: s.stereo,
+            audio_delay_ms: s.audio_delay_ms.clamp(-AUDIO_DELAY_MAX_MS, AUDIO_DELAY_MAX_MS),
         }
     }
 
@@ -652,6 +667,7 @@ impl CellDecision {
             keep_audio: [true; 8],
             keep_sub: [true; 32],
             stereo: [StereoFix::Off; 8],
+            audio_delay_ms: 0,
         }
     }
 }

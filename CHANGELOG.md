@@ -2,6 +2,12 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.064 · 2026-11-29 18:10
+
+- Tonversatz: Unter den Tonspuren eines Titels bzw. Eintrags steht jetzt „Versatz“ mit Zahlenfeld (ms, eintippen oder ziehen), Schieber von −1000 bis +1000 ms und Knopf zum Zurücksetzen. Positiv: Ton kommt später als das Bild, negativ: früher. Gilt für alle Tonspuren des Titels und wird im Projekt gespeichert.
+  - Vorschau: sofort hörbar, auch während der Wiedergabe. Die Vorschau dekodiert dafür etwa eine Sekunde voraus.
+  - Export (ganze DVD, neu zusammengestellt, Einzeldatei): Nur die Zeitstempel der Tonpakete werden verschoben, nichts wird neu kodiert. Eine Ton-Blende folgt dabei dem Bild.
+
 ## 1.0.063 · 2026-11-24 16:52
 
 - Vorschau „Ganzer Titel“: Die Blende des gewählten Eintrags wirkt nur noch innerhalb seines Schnitts. Bisher blieb das Bild vor dem Schnittanfang bzw. hinter dem Schnittende ganz schwarz (oder weiß), mit „Ton mitblenden“ auch stumm, sodass es aussah, als bliebe die Wiedergabe stehen. „Nur Schnitt“, „Alle Schnitte“ und der Export sind unverändert.

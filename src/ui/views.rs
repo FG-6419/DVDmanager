@@ -1376,6 +1376,51 @@ impl App {
                         });
                     }
                 }
+                // Tonversatz: Ton gegenüber dem Bild verschieben (alle Spuren dieses Titels)
+                if !t.audio.is_empty() {
+                    let max = discslim::engine::plan::AUDIO_DELAY_MAX_MS;
+                    let tip = tr!(
+                        "Verschiebt den Ton gegenüber dem Bild, für Filme, bei denen Lippen und Ton nicht zusammenpassen. Positiv: Ton kommt später (eilt nach), negativ: Ton kommt früher (eilt vor). In der Vorschau sofort hörbar; beim Export werden nur die Zeitstempel der Tonpakete geändert, nichts wird neu kodiert. Gilt für alle Tonspuren dieses Titels.",
+                        "Shifts the audio against the picture, for films where lips and sound do not match. Positive: audio comes later (lags), negative: audio comes earlier (leads). Audible in the preview right away; on export only the audio packets' timestamps change, nothing is re-encoded. Applies to all audio tracks of this title."
+                    );
+                    let d = &mut settings.audio_delay_ms;
+                    *d = (*d).clamp(-max, max);
+                    ui.horizontal(|ui| {
+                        ui.add_sized([58.0, 24.0], egui::Label::new(RichText::new(tr!("Versatz", "Offset")).size(12.5).color(p.muted)))
+                            .on_hover_text(tip);
+                        ui.add_sized(
+                            [74.0, 22.0],
+                            egui::DragValue::new(d)
+                                .range(-max..=max)
+                                .speed(1.0)
+                                .custom_formatter(|v, _| format!("{v:+.0} ms").replace("+0 ms", "0 ms"))
+                                .custom_parser(|s| s.trim().trim_end_matches("ms").trim().trim_start_matches('+').parse().ok()),
+                        )
+                        .on_hover_text(tr!("Millisekunden; eintippen oder ziehen", "Milliseconds; type or drag"));
+                        if *d != 0
+                            && ui
+                                .add_sized([24.0, 22.0], egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false))
+                                .on_hover_text(tr!("Kein Versatz", "No offset"))
+                                .clicked()
+                        {
+                            *d = 0;
+                        }
+                    });
+                    // Schieber über die ganze Breite: -1000 ms links, +1000 ms rechts
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
+                        ui.add(egui::Slider::new(d, -max..=max).show_value(false).step_by(10.0)).on_hover_text(tip);
+                    });
+                    if *d != 0 {
+                        let note = if *d > 0 {
+                            trf!("Ton {} ms später als das Bild", "Audio {} ms later than the picture", *d)
+                        } else {
+                            trf!("Ton {} ms früher als das Bild", "Audio {} ms earlier than the picture", -*d)
+                        };
+                        ui.label(RichText::new(note).size(12.5).color(p.muted));
+                    }
+                }
                 ui.add_space(6.0);
                 section(ui, &p, ic::SUBTITLES, tr!("UNTERTITEL", "SUBTITLES"));
                 if t.subs.is_empty() {

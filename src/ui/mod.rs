@@ -1691,6 +1691,7 @@ impl App {
                 // Titel mit Tonspuren, erste Spur „Links auf beide“ (nur Titel 1)
                 let mut s = self.plan.settings(ItemId::Title(0));
                 s.stereo[0] = discslim::engine::plan::StereoFix::LeftToBoth;
+                s.audio_delay_ms = 120;
                 self.plan.items.insert(ItemId::Title(0), s);
                 self.sel = Selection::Item(ItemId::Title(0));
                 self.preview.dirty = true;

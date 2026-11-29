@@ -1511,3 +1511,52 @@ fn merge_parts_back_into_one() {
     let want = (total - 2_000) as f64 / 1000.0;
     assert!((check.seconds - want).abs() < 1.0, "Länge {} statt {want}", check.seconds);
 }
+
+/// Tonversatz: Die Tonpakete tragen im Export um den Versatz verschobene Zeitstempel,
+/// das Bild bleibt.
+#[test]
+fn audio_delay_in_export() {
+    let w = work("tonversatz");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = Arc::new(open_analysed(&src));
+    let ti = longest_title(&disc);
+    let last = disc.titles[ti].chapters.len() - 1;
+    // Erster PTS von Ton und Bild in der Ausgabe (90 kHz)
+    let first_pts = |delay: i32| -> (i64, i64) {
+        let mut plan = Plan::new(NO_TARGET);
+        plan.mode = Mode::Reauthor;
+        let settings = ItemSettings { audio_delay_ms: delay, ..Default::default() };
+        plan.reauthor.push(ReauthorEntry::new(ti, 0, last, settings));
+        let (tx, rx) = channel();
+        let out = w.join(format!("versatz_{delay}.vob"));
+        run(BackupRequest { disc: disc.clone(), plan, output: Output::Vob(out.clone()), deep_analysis: false }, tx, Arc::new(AtomicBool::new(false)));
+        for m in rx.iter() {
+            match m {
+                BackupMsg::Failed(e) => panic!("fehlgeschlagen: {e}"),
+                BackupMsg::Cancelled => panic!("abgebrochen"),
+                _ => {}
+            }
+        }
+        let data = std::fs::read(&out).unwrap();
+        let (mut audio, mut video) = (None, None);
+        for p in data.chunks_exact(SECTOR) {
+            let h = pack_header_len(p);
+            if h + 14 > p.len() || p[h + 7] >> 6 < 2 {
+                continue;
+            }
+            let pts = read_ts(&p[h + 9..]) as i64;
+            match classify(p) {
+                Stream::Audio(_) if audio.is_none() => audio = Some(pts),
+                Stream::Video if video.is_none() => video = Some(pts),
+                _ => {}
+            }
+        }
+        (audio.expect("kein Ton"), video.expect("kein Bild"))
+    };
+    let (a0, v0) = first_pts(0);
+    for delay in [300, -200] {
+        let (a, v) = first_pts(delay);
+        println!("Versatz {delay}: Ton−Bild {} statt {}", a - v, a0 - v0);
+        assert_eq!((a - v) - (a0 - v0), i64::from(delay) * 90, "Versatz {delay} ms nicht im Export");
+    }
+}

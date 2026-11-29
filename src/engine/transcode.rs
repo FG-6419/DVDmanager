@@ -316,8 +316,33 @@ fn patch_sync(nav: &mut [u8], old_to_new: &[i32], d: &CellDecision) {
     }
 }
 
-/// Wandelt eine einzelne VOBU um.
+/// Wandelt eine einzelne VOBU um; ein eingestellter Tonversatz verschiebt danach die
+/// Zeitstempel der Tonpakete.
 pub fn transcode_vobu(input: &[u8], d: &CellDecision, opts: VideoOpts, rq: &mut Requant) -> VobuOut {
+    let mut out = transcode_vobu_inner(input, d, opts, rq);
+    if d.audio_delay_ms != 0 {
+        shift_audio_pts(&mut out.data, d.audio_delay_ms);
+    }
+    out
+}
+
+/// Verschiebt die Zeitstempel aller Tonpakete einer VOBU um `ms` Millisekunden
+/// (positiv: Ton später). Bild, Untertitel und Systemuhr bleiben, wie sie sind.
+pub fn shift_audio_pts(data: &mut [u8], ms: i32) {
+    let offset = i64::from(ms) * 90;
+    for s in data.chunks_exact_mut(SECTOR) {
+        if !matches!(classify(s), Stream::Audio(_)) {
+            continue;
+        }
+        let h = pack_header_len(s);
+        if h + 14 > s.len() || s[h + 7] >> 6 < 2 {
+            continue;
+        }
+        shift_ts(s, h + 9, offset);
+    }
+}
+
+fn transcode_vobu_inner(input: &[u8], d: &CellDecision, opts: VideoOpts, rq: &mut Requant) -> VobuOut {
     let count = input.len() / SECTOR;
     let all_audio = d.keep_audio.iter().all(|k| *k);
     let all_subs = d.keep_sub.iter().all(|k| *k);

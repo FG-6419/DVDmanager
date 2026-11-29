@@ -1725,6 +1725,12 @@ impl App {
                 (Some(t), sel) => self.title_settings(sel).map(|(_, s)| s.stereo[usize::from(t.phys & 7)]).unwrap_or_default(),
             };
             bus.set_stereo(fix);
+            // Tonversatz des gezeigten Titels bzw. Eintrags (Quelle: wie auf der DVD)
+            let delay = match self.preview_sel() {
+                Selection::Source(_) => 0,
+                sel => self.title_settings(sel).map(|(_, s)| s.audio_delay_ms).unwrap_or(0),
+            };
+            bus.set_delay(delay);
         }
         let fade_overlay = match (fade_spec, self.preview.current_ms()) {
             // „Ganzer Titel“: vor und hinter dem Schnitt das Bild unverändert zeigen
