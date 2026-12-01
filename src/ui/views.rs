@@ -105,10 +105,10 @@ impl App {
                         let files = self.disc.as_ref().map(|d| d.source.origins.len()).unwrap_or(1);
                         if files > 1 {
                             ui.label(RichText::new(format!("{}  {}", ic::FILE_VIDEO, discslim::i18n::count(files, "Datei", "Dateien", "file", "files"))).size(13.0).color(p.muted))
-                                .on_hover_text(tr!("Mehrere VOB- oder MPEG-Dateien, jede als eigener Titel: Schneiden, Zusammenstellen und Ausgeben wie bei einer DVD", "Several VOB or MPEG files, each as its own title: cut, assemble and write them like a DVD"));
+                                .on_hover_text(tr!("Mehrere VOB-, MPEG- oder MKV-Dateien, jede als eigener Titel: Schneiden, Zusammenstellen und Ausgeben wie bei einer DVD", "Several VOB, MPEG or MKV files, each as its own title: cut, assemble and write them like a DVD"));
                         } else {
                             ui.label(RichText::new(trf!("{}  Einzeldatei", "{}  Single file", ic::FILE_VIDEO)).size(13.0).color(p.muted))
-                                .on_hover_text(tr!("Eine einzelne VOB- oder MPEG-Datei: Schneiden, Zusammenstellen und Ausgeben wie bei einer DVD", "A single VOB or MPEG file: cut, assemble and write it like a DVD"));
+                                .on_hover_text(tr!("Eine einzelne VOB-, MPEG- oder MKV-Datei: Schneiden, Zusammenstellen und Ausgeben wie bei einer DVD", "A single VOB, MPEG or MKV file: cut, assemble and write it like a DVD"));
                         }
                     } else if has_disc {
                         ui.add_space(14.0);
@@ -266,14 +266,14 @@ impl App {
                     if start_card(ui, &p, w, ic::FILE_ARROW_DOWN, tr!("ISO-Abbild", "ISO image"), tr!("Abbilddatei einer DVD", "Image file of a DVD"), true) {
                         self.pick_iso(ctx);
                     }
-                    if start_card(ui, &p, w, ic::FILE_VIDEO, tr!("VOB-/MPEG-Datei", "VOB/MPEG file"), tr!("Einzelne Videodatei schneiden und ausgeben", "Cut and write a single video file"), true) {
+                    if start_card(ui, &p, w, ic::FILE_VIDEO, tr!("VOB-/MPEG-/MKV-Datei", "VOB/MPEG/MKV file"), tr!("Einzelne Videodatei mit MPEG-2-Bild schneiden und ausgeben", "Cut and write a single video file with MPEG-2 video"), true) {
                         self.pick_media(ctx);
                     }
                 });
 
                 ui.add_space(18.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(tr!("Oder ziehe einen Ordner, eine ISO-, VOB- oder MPEG-Datei oder ein Projekt einfach hierher.", "Or simply drag a folder, an ISO, VOB or MPEG file or a project here.")).color(p.muted));
+                    ui.label(RichText::new(tr!("Oder ziehe einen Ordner, eine ISO-, VOB-, MPEG- oder MKV-Datei oder ein Projekt einfach hierher.", "Or simply drag a folder, an ISO, VOB, MPEG or MKV file or a project here.")).color(p.muted));
                     ui.add_space(10.0);
                     // Drei Knöpfe nebeneinander, mittig
                     let labels = [

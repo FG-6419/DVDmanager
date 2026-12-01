@@ -10,6 +10,7 @@ pub mod import;
 pub mod inspect;
 pub mod live;
 pub mod mkv;
+pub mod mkvread;
 pub mod plan;
 pub mod preview;
 pub mod project;

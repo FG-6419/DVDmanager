@@ -1560,3 +1560,79 @@ fn audio_delay_in_export() {
         assert_eq!((a - v) - (a0 - v0), i64::from(delay) * 90, "Versatz {delay} ms nicht im Export");
     }
 }
+
+/// MKV-Dateien des Programms lassen sich wieder öffnen: Bild, alle Tonspuren und
+/// Kapitel kommen an, Schneiden und Ausspielen gehen wie bei einer DVD.
+#[test]
+fn open_own_mkv_file() {
+    use discslim::engine::import::{is_media_path, open_source};
+    let w = work("mkv_import");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = open_analysed(&src);
+    let ti = longest_title(&disc);
+    let last = disc.titles[ti].chapters.len() - 1;
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
+    e.cut = Cut { start_ms: Some(2_000), end_ms: Some(42_000), exact: true };
+    e.chapter_marks = Some(vec![12_000, 22_000, 32_000]);
+    plan.reauthor.push(e);
+    let mkv = w.join("film.mkv");
+    run_backup(open_analysed(&src), plan, Output::Mkv { path: mkv.clone() });
+    let (chapters, ..) = check_mkv(&mkv);
+    println!("MKV-Kapitel {chapters:?}");
+
+    assert!(is_media_path(&mkv));
+    let source = open_source(&mkv, &mut |_, _| true).unwrap();
+    let mut d = Disc::open(source).unwrap();
+    d.analyse(true, &mut |_, _| true).unwrap();
+    assert_eq!(d.titles.len(), 1);
+    let t = &d.titles[0];
+    let starts: Vec<u64> = t.chapters.iter().map(|c| c.start_ms).collect();
+    println!("geöffnet: {} ms, {} Tonspuren, Kapitel {starts:?}", t.ms, t.audio.len());
+    assert!(t.ms.abs_diff(40_000) < 1_000, "Länge {}", t.ms);
+    assert_eq!(t.audio.len(), disc.titles[ti].audio.len(), "Tonspuren");
+    assert_eq!(starts.len(), chapters.len(), "Kapitel {starts:?} statt {chapters:?}");
+    for (a, b) in starts.iter().zip(&chapters) {
+        assert!(a.abs_diff(*b) <= 600, "Kapitel bei {a} statt {b}");
+    }
+    // Bild in der Mitte lässt sich zeigen
+    let segs = discslim::engine::preview::title_segments(&d, 0, 0, t.chapters.len() - 1);
+    assert!(discslim::engine::preview::still(&d.source, &segs, 20_000.0, true).is_some(), "kein Bild");
+
+    // Geschnitten wieder ausspielen und prüfen
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    let mut e = ReauthorEntry::new(0, 0, t.chapters.len() - 1, ItemSettings::default());
+    e.cut = Cut { start_ms: Some(5_000), end_ms: Some(25_000), exact: true };
+    plan.reauthor.push(e);
+    let out = w.join("wieder.mpg");
+    let s = run_backup(d, plan, Output::Mpeg { path: out, audio: None });
+    let check = s.check.unwrap();
+    println!("wieder ausgespielt: {check:?}");
+    assert!(check.is_clean(), "{check:?}");
+}
+
+/// Andere MKV-Dateien (ohne MPEG-2-Bild) werden mit einer klaren Meldung abgelehnt.
+#[test]
+fn reject_mkv_without_mpeg2() {
+    let w = work("mkv_fremd");
+    std::fs::create_dir_all(&w).unwrap();
+    // Kleinste MKV: EBML-Kopf, Segment mit einer H.264-Spur, ein leerer Cluster
+    fn el(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0, body.len() as u8]);
+        v.extend_from_slice(body);
+        v
+    }
+    let head = el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"matroska"));
+    let entry = el(&[0xAE], &[el(&[0xD7], &[1]), el(&[0x83], &[1]), el(&[0x86], b"V_MPEG4/ISO/AVC")].concat());
+    let tracks = el(&[0x16, 0x54, 0xAE, 0x6B], &entry);
+    let cluster = el(&[0x1F, 0x43, 0xB6, 0x75], &el(&[0xE7], &[0]));
+    let seg = el(&[0x18, 0x53, 0x80, 0x67], &[tracks, cluster].concat());
+    let path = w.join("fremd.mkv");
+    std::fs::write(&path, [head, seg].concat()).unwrap();
+    let err = discslim::engine::import::open_source(&path, &mut |_, _| true).err().expect("sollte abgelehnt werden");
+    println!("Meldung: {err}");
+    assert!(err.contains("MPEG-2") && err.contains("V_MPEG4/ISO/AVC"), "{err}");
+}

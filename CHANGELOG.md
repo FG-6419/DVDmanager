@@ -2,6 +2,14 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.067 · 2026-12-01 11:20
+
+- MKV öffnen: Neben VOB- und MPEG-Dateien lassen sich jetzt MKV-Dateien mit MPEG-2-Bild öffnen (Dateiauswahl, Ziehen, „Öffnen mit“, auch mehrere zusammen), z. B. die vom DVDmanager selbst erzeugten oder von MakeMKV. Sie werden wie VOB/MPEG ohne Neukodierung umgepackt; danach gehen Vorschau, Schnitt, Szenen und alle Ausgaben wie bei einer DVD.
+  - Übernommen werden das Bild, Ton in Dolby Digital, MPEG und PCM (48/96 kHz, 16/24 Bit; bis 8 Spuren) und die Kapitel der Datei. DTS, AAC und andere Tonformate sowie Untertitel entfallen.
+  - MKV-Dateien ohne MPEG-2-Bild (z. B. H.264) werden mit einer Meldung abgelehnt, die das gefundene Bildformat nennt.
+  - Umgepackte Einzeldateien haben jetzt Kapitel, wenn die Quelle welche hat (je Kapitel eine Zelle).
+- Zwischenspeicher der Importe: Beim Aufräumen bleiben Importe der letzten zehn Minuten stehen, damit ein zweites Fenster (oder ein gleichzeitiger Import) nicht den Ordner des anderen löscht.
+
 ## 1.0.066 · 2026-12-01 11:02
 
 - Kapitelmarken: Landet eine neue oder verschobene Marke weniger als eine Sekunde neben einer vorhandenen, fragt ein Dialog nach („Marke zu nah an einer vorhandenen“) und nennt beide Zeiten und den Abstand. „Vorhandene ersetzen“ setzt die neue Marke an Stelle der alten, „Vorhandene belassen“ (auch Esc) ändert nichts und hebt die vorhandene Marke hervor. Bisher wurde die neue Marke stillschweigend verworfen.

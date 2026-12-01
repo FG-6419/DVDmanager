@@ -622,8 +622,8 @@ impl App {
     /// geöffnet: jede als eigener Titel mit ihrem Dateinamen.
     pub(super) fn pick_media(&mut self, ctx: &egui::Context) {
         if let Some(mut files) = self
-            .load_dialog(tr!("VOB- oder MPEG-Dateien wählen", "Choose VOB or MPEG files"))
-            .add_filter(tr!("Videodatei (MPEG-2)", "Video file (MPEG-2)"), &["vob", "mpg", "mpeg", "m2p"])
+            .load_dialog(tr!("VOB-, MPEG- oder MKV-Dateien wählen", "Choose VOB, MPEG or MKV files"))
+            .add_filter(tr!("Videodatei (MPEG-2)", "Video file (MPEG-2)"), &["vob", "mpg", "mpeg", "m2p", "mkv"])
             .add_filter(tr!("Alle Dateien", "All files"), &["*"])
             .pick_files()
         {

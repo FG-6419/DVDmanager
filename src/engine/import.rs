@@ -44,7 +44,7 @@ pub fn is_media_path(p: &Path) -> bool {
     }
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "mpg" | "mpeg" | "m2p" | "mpv" => true,
+        "mpg" | "mpeg" | "m2p" | "mpv" | "mkv" => true,
         "vob" => !p.parent().is_some_and(is_dvd_folder),
         _ => false,
     }
@@ -81,8 +81,8 @@ pub fn open_sources(paths: &[PathBuf], progress: &mut dyn FnMut(f32, &str) -> bo
     }
     if let Some(bad) = paths.iter().find(|p| !is_media_path(p)) {
         return Err(trf!(
-            "„{}“ ist keine einzelne VOB- oder MPEG-Datei. Mehrere Dateien lassen sich nur als VOB-/MPEG-Dateien zusammen öffnen.",
-            "\"{}\" is not a single VOB or MPEG file. Several files can only be opened together as VOB/MPEG files.",
+            "„{}“ ist keine einzelne VOB-, MPEG- oder MKV-Datei. Mehrere Dateien lassen sich nur als VOB-/MPEG-/MKV-Dateien zusammen öffnen.",
+            "\"{}\" is not a single VOB, MPEG or MKV file. Several files can only be opened together as VOB/MPEG/MKV files.",
             bad.display()
         ));
     }
@@ -127,10 +127,14 @@ fn import_cached(paths: &[PathBuf], progress: &mut dyn FnMut(f32, &str) -> bool)
     if base.join("fertig").is_file() && video_ts.join("VIDEO_TS.IFO").is_file() {
         return Ok(video_ts);
     }
-    // Ältere Importe belegen nur Platz
+    // Ältere Importe belegen nur Platz. Frische (unter zehn Minuten) bleiben: Ein anderes
+    // Fenster kann gerade umpacken oder sie benutzen.
+    let fresh = |e: &std::fs::DirEntry| {
+        e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 600)
+    };
     if let Ok(rd) = std::fs::read_dir(cache_root()) {
         for e in rd.flatten() {
-            if e.path() != base {
+            if e.path() != base && !fresh(&e) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -177,9 +181,21 @@ pub fn import_many(srcs: &[PathBuf], out: &Path, progress: &mut dyn FnMut(f32, &
 }
 
 /// Packt eine Datei als Titelset `vts` um (Fortschritt 0..1).
-fn import_one(src: &Path, out: &Path, vts: u8, progress: &mut dyn FnMut(f32, &str) -> bool) -> Res<(Vec<u8>, u32, bool)> {
+fn import_one(src: &Path, out: &Path, vts: u8, progress: &mut dyn FnMut(f32, &str) -> bool) -> Res<SetInfo> {
     let total = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len().max(1);
     let mut f = File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    // Matroska (MKV): eigener Leser, derselbe Umpacker
+    let mut head = [0u8; 4];
+    let is_mkv = f.read_exact(&mut head).is_ok() && crate::engine::mkvread::is_mkv_head(&head);
+    f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    if is_mkv {
+        drop(f);
+        let imp = Importer::new(&out.join(format!("VTS_{vts:02}_1.VOB")))?;
+        let mut sink = MkvSink { imp, video: None, audio: Vec::new(), first_video: true, progress };
+        crate::engine::mkvread::read(src, &mut sink)?;
+        (sink.progress)(1.0, "");
+        return sink.imp.finish(out, vts);
+    }
     let text = "";
     let mut imp = Importer::new(&out.join(format!("VTS_{vts:02}_1.VOB")))?;
     let mut buf: Vec<u8> = Vec::with_capacity(8 << 20);
@@ -207,6 +223,97 @@ fn import_one(src: &Path, out: &Path, vts: u8, progress: &mut dyn FnMut(f32, &st
     imp.parse(&buf, true)?;
     progress(1.0, text);
     imp.finish(out, vts)
+}
+
+/// Gibt die Spuren einer MKV-Datei an den Umpacker weiter.
+struct MkvSink<'a> {
+    imp: Importer,
+    /// Spurnummer und CodecPrivate (Sequenzkopf) des Bildes
+    video: Option<(u64, Vec<u8>)>,
+    /// Spurnummer, Kennung wie im Programmstrom, Art, PCM-Umwandlung (Bits, Kanäle, Big-Endian)
+    audio: Vec<(u64, u8, AKind, Option<(u8, u8, bool)>)>,
+    first_video: bool,
+    progress: &'a mut dyn FnMut(f32, &str) -> bool,
+}
+
+impl crate::engine::mkvread::Sink for MkvSink<'_> {
+    fn tracks(&mut self, tracks: &[crate::engine::mkvread::Track]) -> Res<()> {
+        use crate::engine::mkvread::TrackKind;
+        let (mut n_ac3, mut n_mpa, mut n_pcm) = (0u8, 0u8, 0u8);
+        for t in tracks {
+            match &t.kind {
+                TrackKind::Mpeg2Video if self.video.is_none() => self.video = Some((t.number, t.private.clone())),
+                TrackKind::Ac3 if self.audio.len() < 8 => {
+                    self.audio.push((t.number, 0x80 + n_ac3, AKind::Ac3, None));
+                    n_ac3 += 1;
+                }
+                TrackKind::MpegAudio if self.audio.len() < 8 => {
+                    self.audio.push((t.number, 0xC0 + n_mpa, AKind::Mpeg, None));
+                    n_mpa += 1;
+                }
+                // DVD-LPCM: 48 oder 96 kHz, 16 oder 24 Bit, bis 8 Kanäle
+                TrackKind::Pcm { bits, rate, ch, big } if self.audio.len() < 8 && matches!(rate, 48_000 | 96_000) => {
+                    let code = if *bits == 24 { 2u8 } else { 0 };
+                    let info = (code << 6) | (u8::from(*rate == 96_000) << 4) | (ch - 1);
+                    let kind = AKind::Lpcm { bits: *bits, rate: *rate, ch: *ch, hdr: [0, info, 0x80] };
+                    self.audio.push((t.number, 0xA0 + n_pcm, kind, Some((*bits, *ch, *big))));
+                    n_pcm += 1;
+                }
+                _ => {}
+            }
+        }
+        if self.video.is_none() {
+            let codecs: Vec<String> = tracks
+                .iter()
+                .filter_map(|t| match &t.kind {
+                    TrackKind::Other(c) if c.starts_with("V_") => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+            return Err(if codecs.is_empty() {
+                tr!("Die MKV-Datei enthält kein Bild.", "The MKV file contains no video.").to_string()
+            } else {
+                trf!(
+                    "Die MKV-Datei enthält kein MPEG-2-Bild ({}). Geöffnet werden können MKV-Dateien mit MPEG-2-Bild, z. B. vom DVDmanager oder von MakeMKV.",
+                    "The MKV file contains no MPEG-2 video ({}). MKV files with MPEG-2 video can be opened, e.g. from DVDmanager or MakeMKV.",
+                    codecs.join(", ")
+                )
+            });
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, f: crate::engine::mkvread::Frame) -> Res<()> {
+        let pts = (f.pts >= 0).then_some(f.pts);
+        if let Some((num, private)) = self.video.as_ref().filter(|v| v.0 == f.track) {
+            // Fehlt der Sequenzkopf am Anfang, kommt er aus CodecPrivate
+            if self.first_video {
+                self.first_video = false;
+                if !f.data.starts_with(&[0, 0, 1, 0xB3]) && !private.is_empty() {
+                    let _ = num;
+                    let p = private.clone();
+                    self.imp.feed_video(&p, None)?;
+                }
+            }
+            return self.imp.feed_video(&f.data, pts);
+        }
+        let Some(&(_, src, kind, pcm)) = self.audio.iter().find(|a| a.0 == f.track) else { return Ok(()) };
+        match pcm {
+            Some((bits, ch, big)) => {
+                let data = if bits == 24 { crate::engine::mkvread::pcm24_to_dvd(&f.data, ch, big) } else { crate::engine::mkvread::pcm16_to_dvd(&f.data, big) };
+                self.imp.feed_audio(src, kind, &data, pts, Some(0))
+            }
+            None => self.imp.feed_audio(src, kind, &f.data, pts, None),
+        }
+    }
+
+    fn chapters(&mut self, starts_ms: Vec<u64>) {
+        self.imp.set_chapters(starts_ms);
+    }
+
+    fn progress(&mut self, f: f32) -> bool {
+        (self.progress)(0.97 * f, "")
+    }
 }
 
 /// Erkennt Dateien, die kein MPEG-2-Programmstrom sind.
@@ -672,7 +779,13 @@ struct Importer {
     last_scr: u64,
     /// Fertige Bildgruppen, deren Ton in der Quelle noch nicht ganz gelesen ist
     pending: VecDeque<Gop>,
+    /// Kapitelanfänge (ms ab Beginn der Datei), z. B. aus einer MKV-Datei
+    chapters: Vec<u64>,
 }
+
+/// Angaben eines umgepackten Titelsets für VIDEO_TS.IFO: Attribute, Größe in Sektoren,
+/// PAL, Zahl der Kapitel.
+type SetInfo = (Vec<u8>, u32, bool, u16);
 
 /// So weit (0,5 s) muss der Ton jeder Spur über das Ende einer Bildgruppe hinaus gelesen
 /// sein, bevor die Gruppe geschrieben wird. Höchstens so viele Gruppen warten.
@@ -694,7 +807,30 @@ impl Importer {
             first_s_out: None,
             last_scr: 0,
             pending: VecDeque::new(),
+            chapters: Vec::new(),
         })
+    }
+
+    /// Bilddaten aus einem anderen Behälter (MKV): ein Bild mit seiner Anzeigezeit.
+    pub(crate) fn feed_video(&mut self, payload: &[u8], pts: Option<i64>) -> Res<()> {
+        self.video.push(payload, pts, None);
+        let gops = self.video.take_gops(false);
+        self.pending.extend(gops);
+        self.flush_ready()
+    }
+
+    /// Tondaten aus einem anderen Behälter (MKV); `src` wie die Kennung im Programmstrom.
+    pub(crate) fn feed_audio(&mut self, src: u8, kind: AKind, payload: &[u8], pts: Option<i64>, first: Option<usize>) -> Res<()> {
+        self.audio_in(src, kind, payload, pts, first);
+        if !self.pending.is_empty() {
+            self.flush_ready()?;
+        }
+        Ok(())
+    }
+
+    /// Kapitelanfänge in ms ab Dateibeginn (0 wird ignoriert).
+    pub(crate) fn set_chapters(&mut self, starts_ms: Vec<u64>) {
+        self.chapters = starts_ms;
     }
 
     /// Schreibt wartende Bildgruppen, sobald ihr Ton gelesen ist. Der Ton liegt in vielen
@@ -994,7 +1130,7 @@ impl Importer {
 
     /// Schreibt Navigationspakete und das IFO des Titelsets `vts`; liefert dessen
     /// Angaben für VIDEO_TS.IFO (Attribute, Größe in Sektoren, PAL).
-    fn finish(mut self, out_dir: &Path, vts: u8) -> Res<(Vec<u8>, u32, bool)> {
+    fn finish(mut self, out_dir: &Path, vts: u8) -> Res<SetInfo> {
         let mut gops: Vec<Gop> = self.pending.drain(..).collect();
         gops.extend(self.video.take_gops(true));
         let n = gops.len();
@@ -1012,8 +1148,19 @@ impl Importer {
         let first = self.first_s_out.unwrap_or(START_PTS);
         let times: Vec<u64> = self.index.iter().map(|v| ((v.s_out - first).max(0) / 90) as u64).collect();
         let starts: Vec<u32> = self.index.iter().map(|v| v.start).collect();
-        let mut f = OpenOptions::new().write(true).open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let n = self.index.len();
+        // Kapitel: je Kapitel eine Zelle, die an der VOBU beginnt, die dem Kapitelanfang
+        // am nächsten liegt (bis 99 Kapitel)
+        let mut cell_first: Vec<usize> = vec![0];
+        for c in self.chapters.iter().copied().filter(|c| *c > 0) {
+            let i = times.partition_point(|t| *t < c);
+            let i = if i > 0 && i < n && c - times[i - 1] < times[i] - c { i - 1 } else { i };
+            if i < n && i > *cell_first.last().unwrap() && cell_first.len() < 99 {
+                cell_first.push(i);
+            }
+        }
+        let cell_of = |i: usize| cell_first.partition_point(|f| *f <= i) - 1;
+        let mut f = OpenOptions::new().write(true).open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         for (i, v) in self.index.iter().enumerate() {
             let mut nav = nav_pack(v.scr);
             put32(&mut nav, PCI_OFF, v.start);
@@ -1026,8 +1173,11 @@ impl Importer {
                 put32(&mut nav, DSI_OFF + 12 + k * 4, *r);
             }
             put16(&mut nav, DSI_OFF + 24, 1);
-            nav[DSI_OFF + 27] = 1;
-            nav[DSI_OFF + 28..DSI_OFF + 32].copy_from_slice(&encode_time(times[i], pal));
+            let cell = cell_of(i);
+            nav[DSI_OFF + 27] = (cell + 1) as u8;
+            // Zeit in der Zelle
+            let in_cell = times[i] - times[cell_first[cell]];
+            nav[DSI_OFF + 28..DSI_OFF + 32].copy_from_slice(&encode_time(in_cell, pal));
             fill_sri(&mut nav, i, &starts, &times);
             for (k, s) in v.sync.iter().enumerate() {
                 put16(&mut nav, DSI_OFF + DSI_SYNCI + k * 2, *s);
@@ -1040,7 +1190,7 @@ impl Importer {
         }
         drop(f);
 
-        // IFO-Dateien: ein Titel, eine Zelle
+        // IFO-Dateien: ein Titel, je Kapitel eine Zelle und ein Programm
         let last = &self.index[n - 1];
         let total_ms = ((last.e_out - first).max(0) / 90) as u64;
         let total = self.sectors;
@@ -1049,15 +1199,25 @@ impl Importer {
         for a in &self.audio {
             pgc.audio_ctl[usize::from(a.phys)] = 0x8000 | (u16::from(a.phys) << 8);
         }
-        pgc.cells.push(ACell { ms: total_ms, flags: [0; 4], first: 0, last_vobu: last.start, last: total - 1, vob: 1, cell: 1 });
-        pgc.programs.push(1);
+        let mut cell_addrs = Vec::with_capacity(cell_first.len());
+        for (k, &fi) in cell_first.iter().enumerate() {
+            let next = cell_first.get(k + 1).copied();
+            let end_ms = next.map_or(total_ms, |j| times[j]);
+            let last_sector = next.map_or(total - 1, |j| starts[j] - 1);
+            let last_vobu = starts[next.map_or(n, |j| j) - 1];
+            let cell = (k + 1) as u8;
+            pgc.cells.push(ACell { ms: end_ms - times[fi], flags: [0; 4], first: starts[fi], last_vobu, last: last_sector, vob: 1, cell });
+            pgc.programs.push(cell);
+            cell_addrs.push(CellAddr { vob_id: 1, cell_id: cell, start: starts[fi], last: last_sector });
+        }
+        let chapter_count = cell_first.len() as u16;
         pgc.post = vec![author::CMD_EXIT];
         let points: Vec<(u64, u32)> = times.iter().copied().zip(starts.iter().copied()).collect();
         let avts = AVts {
             attrs: attrs.clone(),
             pgcs: vec![pgc],
             menu: None,
-            cells: vec![CellAddr { vob_id: 1, cell_id: 1, start: 0, last: total - 1 }],
+            cells: cell_addrs,
             admap: starts,
             tmaps: vec![make_tmap(&points)],
             title_sectors: total,
@@ -1067,15 +1227,17 @@ impl Importer {
         write(&format!("VTS_{vts:02}_0.IFO"), &ifo)?;
         write(&format!("VTS_{vts:02}_0.BUP"), &ifo)?;
         let size = (ifo.len() / SECTOR) as u32 * 2 + total;
-        Ok((attrs, size, pal))
+        Ok((attrs, size, pal, chapter_count))
     }
 }
 
 /// VIDEO_TS.IFO für umgepackte Dateien: je Titelset ein Titel, abgespielt nacheinander.
-fn write_vmg(out_dir: &Path, sets: &[(Vec<u8>, u32, bool)]) -> Res<()> {
+fn write_vmg(out_dir: &Path, sets: &[SetInfo]) -> Res<()> {
     let first = &sets[0];
-    let titles = (1..=sets.len())
-        .map(|n| TitleEntry { playback_type: 0x3C, angles: 1, chapters: 1, vts: n as u8, vts_ttn: 1, vts_sector: 0 })
+    let titles = sets
+        .iter()
+        .enumerate()
+        .map(|(k, s)| TitleEntry { playback_type: 0x3C, angles: 1, chapters: s.3.max(1), vts: (k + 1) as u8, vts_ttn: 1, vts_sector: 0 })
         .collect();
     let mut vmg = AVmg {
         titles,
