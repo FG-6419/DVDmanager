@@ -50,6 +50,10 @@ pub struct PreviewState {
     pub cut_view: bool,
     /// Sichtbarer Bereich in der Schnittansicht: Anfang, Ende, bildgenau
     window: Option<(f64, f64, bool)>,
+    /// Schnittmodus „Ausschneiden“: Die Marken begrenzen das entfernte Stück
+    cut_remove: bool,
+    /// Schnittansicht beim Ausschneiden: dieses Stück (Anfang, Ende, bildgenau) überspringen
+    skip: Option<(f64, f64, bool)>,
     /// Tonausgabe (gemeinsam für alle Vorschauen)
     pub audio: Option<AudioBus>,
     /// Nächstes Bild, das auf seinen Zeitpunkt wartet
@@ -199,16 +203,25 @@ impl PreviewState {
     /// Wechsel zu "Alle Schnitte" bei Eintrag k: Liegt das gezeigte Bild in dessen Schnitt,
     /// läuft die Wiedergabe einfach weiter; sonst geht es am Schnittanfang weiter
     /// (laufend oder angehalten, wie zuvor).
+    /// `k` ist der Abschnitt (siehe [`PreviewState::clip_of_entry`]).
     pub fn enter_program(&mut self, k: usize) {
-        let same = self.loaded == Some(Selection::Entry(k)) && self.has_frame;
+        let entry = self.prog.get(k).map(|c| c.0);
+        let same = entry.is_some_and(|e| self.loaded == Some(Selection::Entry(e))) && self.has_frame;
         let cur = self.current_f();
-        let inside = self.prog.get(k).is_some_and(|c| cur >= c.1 && cur < c.2);
+        // Beim Ausschneiden hat ein Eintrag zwei Abschnitte: den nehmen, in dem das Bild liegt
+        let inside = self.prog.iter().position(|c| Some(c.0) == entry && cur >= c.1 && cur < c.2);
+        let k = if same { inside.unwrap_or(k) } else { k };
         self.program = true;
         self.prog_cur = k;
-        if !(same && inside) {
+        if !(same && inside.is_some()) {
             self.prog_seek = self.prog.get(k).map(|c| c.1);
             self.prog_play = Some(self.playing);
         }
+    }
+
+    /// Erster Abschnitt von „Alle Schnitte“, der zu Eintrag `entry` gehört.
+    pub fn clip_of_entry(&self, entry: usize) -> Option<usize> {
+        self.prog.iter().position(|c| c.0 == entry)
     }
 
     /// Stelle der gemeinsamen Zeitleiste für Abschnitt k, Zeit t (im Titel).
@@ -338,6 +351,19 @@ impl PreviewState {
                 self.seek_time(a, exact);
             }
         }
+    }
+
+    /// Beim Ausschneiden in der Schnittansicht: Liegt das Bild im entfernten Stück, über
+    /// das Stück hinwegspringen (vorwärts an sein Ende, rückwärts davor). true: gesprungen.
+    fn skip_removed(&mut self, f: &PreviewFrame) -> bool {
+        let Some((a, b, exact)) = self.skip else { return false };
+        let half = f.frame_ms / 2.0;
+        if f.time_ms + half < a || f.time_ms + half >= b {
+            return false;
+        }
+        let to = if self.scrub < 0 { (a - self.frame_len()).max(0.0) } else { b };
+        self.seek_time(to, exact);
+        true
     }
 
     /// Prüft ein neues Bild gegen die Schnittansicht: (zeigen, vor dem Bereich).
@@ -981,11 +1007,19 @@ fn view_strip(
             let a = cut.0.map(|v| v as f64).unwrap_or(lo);
             let b = cut.1.map(|v| (v as f64).min(hi)).unwrap_or(hi);
             let shade = Color32::from_black_alpha(150);
-            if a > view_lo {
-                painter.rect_filled(Rect::from_min_max(egui::pos2(area.left(), thumbs_r.top()), egui::pos2(x_of(a), area.bottom() - 2.0)), CornerRadius::ZERO, shade);
-            }
-            if b < view_lo + span {
-                painter.rect_filled(Rect::from_min_max(egui::pos2(x_of(b), thumbs_r.top()), egui::pos2(area.right(), area.bottom() - 2.0)), CornerRadius::ZERO, shade);
+            if st.cut_remove {
+                // Ausschneiden: nur das Stück zwischen den Marken entfällt
+                if cut.0.is_some() && cut.1.is_some() && b > view_lo && a < view_lo + span {
+                    let (xa, xb) = (x_of(a.max(view_lo)), x_of(b.min(view_lo + span)));
+                    painter.rect_filled(Rect::from_min_max(egui::pos2(xa, thumbs_r.top()), egui::pos2(xb, area.bottom() - 2.0)), CornerRadius::ZERO, shade);
+                }
+            } else {
+                if a > view_lo {
+                    painter.rect_filled(Rect::from_min_max(egui::pos2(area.left(), thumbs_r.top()), egui::pos2(x_of(a), area.bottom() - 2.0)), CornerRadius::ZERO, shade);
+                }
+                if b < view_lo + span {
+                    painter.rect_filled(Rect::from_min_max(egui::pos2(x_of(b), thumbs_r.top()), egui::pos2(area.right(), area.bottom() - 2.0)), CornerRadius::ZERO, shade);
+                }
             }
         }
         for (ms, _) in &st.chapters {
@@ -1000,8 +1034,8 @@ fn view_strip(
             if t >= view_lo && t <= view_lo + span {
                 let x = x_of(t);
                 painter.line_segment([egui::pos2(x, ruler.top()), egui::pos2(x, area.bottom())], egui::Stroke::new(2.0, p.good));
-                // Klammer zeigt zur behaltenen Seite
-                let dir = if open { 6.0 } else { -6.0 };
+                // Klammer zeigt zur behaltenen Seite (beim Ausschneiden nach außen)
+                let dir = if open != st.cut_remove { 6.0 } else { -6.0 };
                 for y in [thumbs_r.top() + 1.0, thumbs_r.bottom() - 1.0] {
                     painter.line_segment([egui::pos2(x, y), egui::pos2(x + dir, y)], egui::Stroke::new(2.0, p.good));
                 }
@@ -1281,10 +1315,10 @@ impl App {
             .reauthor
             .iter()
             .enumerate()
-            .map(|(i, e)| {
+            .flat_map(|(i, e)| {
+                // Beim Ausschneiden zwei Abschnitte: davor und danach
                 let total = discslim::engine::plan::entry_duration_ms(&disc, e);
-                let (s, end) = e.cut.effective(total);
-                (i, s as f64, end.min(total) as f64, e.cut.exact)
+                e.cut.kept_ranges(total).into_iter().map(move |(s, end)| (i, s as f64, end as f64, e.cut.exact))
             })
             .collect();
         if self.preview.prog_cur >= self.preview.prog.len() {
@@ -1548,6 +1582,9 @@ impl App {
                     }
                     Some(f) if f.time_ms <= c + 8.0 => {
                         let f = st.pending.take().unwrap();
+                        if st.skip_removed(&f) {
+                            break;
+                        }
                         let (show, before) = st.in_window(&f);
                         if show {
                             st.upload(ctx, f);
@@ -1590,7 +1627,7 @@ impl App {
                 }
                 st.want_frame = false;
             }
-            if let Some(f) = got {
+            if let Some(f) = got.filter(|f| !st.skip_removed(f)) {
                 let (show, before) = st.in_window(&f);
                 if show {
                     let dur = f.duration;
@@ -1642,7 +1679,7 @@ impl App {
             Selection::Entry(i) => match (self.plan.reauthor.get(i), self.disc.as_ref()) {
                 (Some(e), Some(d)) if e.cut.is_trim(discslim::engine::plan::entry_duration_ms(d, e)) => {
                     let total = discslim::engine::plan::entry_duration_ms(d, e);
-                    (e.cut.exact, Some(e.cut.end().min(total).saturating_sub(e.cut.start())))
+                    (e.cut.exact, Some(e.cut.kept_ms(total)))
                 }
                 (Some(e), _) => (e.cut.exact, None),
                 _ => (true, None),
@@ -1651,11 +1688,24 @@ impl App {
         };
         self.preview.step_exact = exact;
         self.preview.cut_len = cut_len;
+        let removing = match sel {
+            Selection::Entry(i) => self.plan.reauthor.get(i).filter(|e| e.cut.remove),
+            _ => None,
+        };
+        self.preview.cut_remove = removing.is_some();
+        // Schnittansicht beim Ausschneiden: ganzer Titel, das entfernte Stück wird übersprungen
+        self.preview.skip = match (removing, cut_len, self.preview.cut_view && !self.preview.program) {
+            (Some(e), Some(_), true) => match (e.cut.start_ms, e.cut.end_ms) {
+                (Some(a), Some(b)) if b > a => Some((a as f64, (b as f64).min(self.preview.total_ms as f64), e.cut.exact)),
+                _ => None,
+            },
+            _ => None,
+        };
         let window = if self.preview.program {
             self.preview.prog.get(self.preview.prog_cur).map(|c| (c.1, c.2.min(self.preview.total_ms as f64), c.3))
         } else {
             match (sel, cut_len, self.preview.cut_view) {
-                (Selection::Entry(i), Some(_), true) => self.plan.reauthor.get(i).map(|e| {
+                (Selection::Entry(i), Some(_), true) => self.plan.reauthor.get(i).filter(|e| !e.cut.remove).map(|e| {
                     let end = (e.cut.end() as f64).min(self.preview.total_ms as f64);
                     (e.cut.start() as f64, end, e.cut.exact)
                 }),
@@ -1709,10 +1759,14 @@ impl App {
 
         // Blende des gezeigten Eintrags als Überlagerung, so wie sie ausgegeben wird
         let fade_spec = match (self.preview_sel(), self.disc.as_ref()) {
-            (Selection::Entry(i), Some(disc)) => self.plan.reauthor.get(i).filter(|e| e.active_fade().is_active()).map(|e| {
+            (Selection::Entry(i), Some(disc)) => self.plan.reauthor.get(i).filter(|e| e.active_fade().is_active()).and_then(|e| {
                 let total = discslim::engine::plan::entry_duration_ms(disc, e);
-                let (a, b) = e.cut.effective(total);
-                (e.fade, a as f64, b.min(total) as f64)
+                // Beim Ausschneiden: der Teil, in dem das Bild liegt (bzw. der nächste)
+                let now = self.preview.current_ms().unwrap_or(0);
+                let parts = e.output_parts(total);
+                let (cut, fade) = parts.iter().find(|(c, _)| now <= c.end()).or(parts.last()).copied()?;
+                let (a, b) = cut.effective(total);
+                Some((fade, a as f64, b.min(total) as f64))
             }),
             _ => None,
         };
@@ -1808,8 +1862,10 @@ impl App {
                 let a = m_in.unwrap_or(0.0).clamp(0.0, 1.0);
                 let b = m_out.unwrap_or(1.0).clamp(0.0, 1.0);
                 let x = |f: f32| track.left() + track.width() * f;
-                let keep = Rect::from_min_max(egui::pos2(x(a), track.top() - 3.0), egui::pos2(x(b), track.bottom() + 3.0));
-                ui.painter().rect_stroke(keep, CornerRadius::same(4), egui::Stroke::new(1.5, p.good), egui::StrokeKind::Outside);
+                let range = Rect::from_min_max(egui::pos2(x(a), track.top() - 3.0), egui::pos2(x(b), track.bottom() + 3.0));
+                // Behalten: Rahmen um das, was bleibt; Ausschneiden: um das, was entfällt
+                let color = if st.cut_remove { p.warn } else { p.good };
+                ui.painter().rect_stroke(range, CornerRadius::same(4), egui::Stroke::new(1.5, color), egui::StrokeKind::Outside);
             }
             let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * shown, track.height()));
             ui.painter().rect_filled(fill, CornerRadius::same(3), p.accent);
@@ -2045,7 +2101,10 @@ impl App {
                 fmt_time(g_total as u64)
             );
             if prog_mode {
-                text.push_str(&trf!("  ·  Eintrag {} von {}", "  ·  Entry {} of {}", st.prog_cur + 1, st.prog.len()));
+                // Einträge im Modus „Ausschneiden“ haben zwei Abschnitte; gezählt werden Einträge.
+                let entry = st.prog.get(st.prog_cur).map_or(0, |c| c.0);
+                let entries = st.prog.last().map_or(0, |c| c.0 + 1);
+                text.push_str(&trf!("  ·  Eintrag {} von {}", "  ·  Entry {} of {}", entry + 1, entries));
             } else if st.window.is_none() {
                 if let Some(len) = st.cut_len {
                     text.push_str(&trf!("  ·  Schnitt {}", "  ·  Cut {}", fmt_time(len)));
@@ -2096,7 +2155,7 @@ impl App {
                         st.cut_view = view == 1;
                         let to_all = view == 2;
                         if to_all && !st.program {
-                            let k = sel_entry.filter(|i| *i < st.prog.len()).unwrap_or(0);
+                            let k = sel_entry.and_then(|i| st.clip_of_entry(i)).unwrap_or(0);
                             st.enter_program(k);
                         } else if !to_all {
                             st.program = false;
@@ -2118,16 +2177,13 @@ impl App {
             if let (Some(disc), Some(e)) = (self.disc.clone(), self.plan.reauthor.get_mut(entry)) {
                 let total = discslim::engine::plan::entry_duration_ms(&disc, e);
                 let at = at.min(total);
-                let before = e.cut;
                 if start {
                     e.cut.start_ms = Some(at);
                     if e.cut.end() <= at {
                         e.cut.end_ms = Some(total);
                     }
-                    self.remember_cut(entry, before);
                 } else {
                     e.cut.end_ms = Some(at.max(e.cut.start() + 40));
-                    self.offer_cut_out(entry, total, before);
                 }
             }
         }

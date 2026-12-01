@@ -2,6 +2,16 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.069 · 2026-12-01 17:16
+
+- Schnitt: Statt der Rückfrage aus 1.0.068 gibt es jetzt zwei Schnittmodi, umschaltbar oben im Bereich SCHNITT.
+  - „Behalten“ (Standard, wie bisher): Nur das Stück zwischen Anfang und Ende bleibt.
+  - „Ausschneiden“: Das Stück zwischen Anfang und Ende entfällt, was davor und danach liegt, wird zusammengeführt. Der Eintrag bleibt ein Eintrag in der Liste und wird auf der DVD und in Dateien ein Titel, ohne zusätzliches Kapitel an der Nahtstelle (außer mit „An Schnitten Kapitelmarken einfügen“).
+  - Blenden (bei bildgenauem Schnitt): Ein- und Ausblenden wirken am Anfang und Ende des Ganzen. Im Modus „Ausschneiden“ gibt es zusätzlich eine eigene Blende für die Nahtstelle (Ausblenden davor, Einblenden danach, nach Schwarz oder Weiß, mit eigener Dauer).
+  - Vorschau: Die Zeitleiste dunkelt das entfernte Stück ab. „Nur Schnitt“ springt beim Abspielen darüber hinweg, „Alle Schnitte“ spielt beide Teile hintereinander. Die Blenden sind wie in der Ausgabe zu sehen.
+  - Kapitelmarken im entfernten Stück entfallen, die danach rücken nach vorn. Länge und Größe in der Liste zählen nur, was bleibt.
+  - Szenenerkennung und Teilen an Kapiteln gibt es im Modus „Ausschneiden“ nicht.
+
 ## 1.0.068 · 2026-12-01 16:04
 
 - Schnitt: Nach dem Setzen des Endes fragt das Programm, was mit dem markierten Bereich geschehen soll (über die Stecknadel neben „Ende“ und über das Kontextmenü der Zeitleiste).

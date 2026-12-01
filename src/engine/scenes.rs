@@ -142,7 +142,7 @@ pub fn split_entry(disc: &Disc, entry: &ReauthorEntry, cuts: &[u64], exact: bool
         .windows(2)
         .map(|w| {
             let mut e = ReauthorEntry::new(entry.title, entry.first_chapter, entry.last_chapter, entry.settings.clone());
-            e.cut = Cut { start_ms: Some(w[0]), end_ms: Some(w[1]), exact };
+            e.cut = Cut { start_ms: Some(w[0]), end_ms: Some(w[1]), exact, remove: false };
             e
         })
         .collect()

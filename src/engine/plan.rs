@@ -115,6 +115,10 @@ pub struct Cut {
     pub end_ms: Option<u64>,
     /// Bildgenau schneiden; sonst am nächsten Schlüsselbild (Anfang der VOBU).
     pub exact: bool,
+    /// Schnittmodus „Ausschneiden“: Das Stück zwischen Anfang und Ende entfällt, was davor
+    /// und danach liegt, wird zusammengeführt. Sonst bleibt nur das Stück dazwischen.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remove: bool,
 }
 
 impl Cut {
@@ -124,7 +128,30 @@ impl Cut {
 
     /// Schneidet der Schnitt wirklich etwas ab? Marken genau am Rand (vorbelegt) zählen nicht.
     pub fn is_trim(&self, total: u64) -> bool {
+        if self.remove {
+            return self.kept_ms(total) < total;
+        }
         self.start() > CUT_EDGE_MS || self.end().saturating_add(CUT_EDGE_MS) < total
+    }
+
+    /// Bereiche, die nach dem Schnitt bleiben (Zeitachse des Eintrags, Länge `total`).
+    /// Beim Behalten einer, beim Ausschneiden bis zu zwei (davor und danach).
+    pub fn kept_ranges(&self, total: u64) -> Vec<(u64, u64)> {
+        let (a, b) = self.effective(total);
+        let b = b.min(total);
+        if !self.remove {
+            return vec![(a, b)];
+        }
+        if self.start_ms.is_none() || self.end_ms.is_none() || b <= a {
+            // Ohne beide Marken wird nichts ausgeschnitten
+            return vec![(0, total)];
+        }
+        [(0, a), (b, total)].into_iter().filter(|(x, y)| y > x && y - x > CUT_EDGE_MS).collect()
+    }
+
+    /// Länge nach dem Schnitt.
+    pub fn kept_ms(&self, total: u64) -> u64 {
+        self.kept_ranges(total).iter().map(|(a, b)| b - a).sum()
     }
 
     /// Anfang und Ende, wobei Marken am Rand als "kein Schnitt" gelten.
@@ -136,7 +163,7 @@ impl Cut {
 
     /// Vorbelegung: ganzer gewählter Bereich.
     pub fn whole(total: u64, exact: bool) -> Self {
-        Self { start_ms: Some(0), end_ms: Some(total), exact }
+        Self { start_ms: Some(0), end_ms: Some(total), exact, remove: false }
     }
 
     pub fn start(&self) -> u64 {
@@ -181,17 +208,6 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// Ergebnis von [`Plan::cut_out`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CutOut {
-    /// Es bliebe nichts übrig; der Eintrag ist unverändert.
-    Nothing,
-    /// Das Stück lag am Anfang oder Ende; der Eintrag ist nur gekürzt.
-    Trimmed,
-    /// Der Eintrag ist in zwei Teile geteilt, die nahtlos ineinander übergehen.
-    Split,
-}
-
 /// Art einer Blende.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FadeKind {
@@ -217,6 +233,17 @@ pub struct Fades {
     /// Ton mit ein- und ausblenden (sonst läuft er in voller Lautstärke weiter)
     #[serde(default)]
     pub audio: bool,
+    /// Schnittmodus „Ausschneiden“: Blende an der Nahtstelle, also Ausblenden vor dem
+    /// entfernten Stück und Einblenden danach
+    #[serde(default, skip_serializing_if = "is_no_fade")]
+    pub seam: FadeKind,
+    /// Dauer der Aus- und der Einblende an der Nahtstelle (0 = Standard)
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub seam_ms: u32,
+}
+
+fn is_no_fade(k: &FadeKind) -> bool {
+    *k == FadeKind::None
 }
 
 /// Standarddauer einer Blende.
@@ -224,7 +251,12 @@ pub const FADE_DEFAULT_MS: u32 = 1_000;
 
 impl Fades {
     pub fn is_active(&self) -> bool {
-        self.fade_in != FadeKind::None || self.fade_out != FadeKind::None
+        self.fade_in != FadeKind::None || self.fade_out != FadeKind::None || self.seam != FadeKind::None
+    }
+
+    /// Eingestellte Dauer der Blende an der Nahtstelle (je Seite).
+    pub fn seam_len(&self) -> f64 {
+        f64::from(if self.seam_ms == 0 { FADE_DEFAULT_MS } else { self.seam_ms })
     }
 
     /// Eingestellte Dauer der Einblende.
@@ -282,6 +314,36 @@ impl ReauthorEntry {
         Self { title, first_chapter, last_chapter, settings, cut: Cut::default(), chapter_marks: None, fade: Fades::default(), name: None, joined: false }
     }
 
+    /// Teile, die ausgegeben werden, mit einfachem Schnitt und ihren Blenden. Beim Behalten
+    /// einer; beim Ausschneiden bis zu zwei, wobei die Blende der Nahtstelle zur Aus- bzw.
+    /// Einblende der Teile wird.
+    pub fn output_parts(&self, total: u64) -> Vec<(Cut, Fades)> {
+        if !self.cut.remove {
+            return vec![(self.cut, self.fade)];
+        }
+        let f = self.fade;
+        let ranges = self.cut.kept_ranges(total);
+        let two = ranges.len() == 2;
+        ranges
+            .into_iter()
+            .enumerate()
+            .map(|(k, (a, b))| {
+                let mut p = Fades { seam: FadeKind::None, seam_ms: 0, ..f };
+                let (in_ms, out_ms, seam_ms) = (f.in_ms() as u32, f.out_ms() as u32, f.seam_len() as u32);
+                if two && k == 0 {
+                    p.fade_out = f.seam;
+                    p.ms = in_ms;
+                    p.ms_out = seam_ms;
+                } else if two {
+                    p.fade_in = f.seam;
+                    p.ms = seam_ms;
+                    p.ms_out = out_ms;
+                }
+                (Cut { start_ms: Some(a), end_ms: Some(b), exact: self.cut.exact, remove: false }, p)
+            })
+            .collect()
+    }
+
     /// Wirksame Blenden: nur bei bildgenauem Schnitt. Ohne ihn wird an Bildgruppen
     /// geschnitten und nichts neu kodiert; eingestellte Werte bleiben aber erhalten.
     pub fn active_fade(&self) -> Fades {
@@ -336,10 +398,13 @@ impl ReauthorEntry {
     pub fn output_marks(&self, disc: &Disc) -> Option<Vec<u64>> {
         let marks = self.chapter_marks.as_ref()?;
         let total = entry_duration_ms(disc, self);
-        let (start, end) = self.cut.effective(total);
-        let end = end.min(total);
-        let mut out: Vec<u64> =
-            marks.iter().filter(|m| **m > start && **m < end).map(|m| m - start).collect();
+        // Beim Ausschneiden zwei Bereiche, die in der Ausgabe aneinanderschließen
+        let mut out: Vec<u64> = Vec::new();
+        let mut offset = 0;
+        for (start, end) in self.cut.kept_ranges(total) {
+            out.extend(marks.iter().filter(|m| **m > start && **m < end).map(|m| offset + m - start));
+            offset += end - start;
+        }
         Self::normalize_marks(&mut out);
         Some(out)
     }
@@ -526,42 +591,34 @@ impl Plan {
             && p.cut.end_ms.is_some_and(|end| end <= e.cut.start())
     }
 
-    /// Schneidet aus Eintrag `i` das Stück `a..b` heraus (Zeitachse des Eintrags, Länge
-    /// `total`). `outer` ist der Schnitt vor dem Setzen der Marken: Was davon vor `a` und
-    /// nach `b` liegt, bleibt erhalten. Liegt Rest auf beiden Seiten, entstehen zwei
-    /// Einträge, die als ein Titel nahtlos ineinander übergehen.
-    pub fn cut_out(&mut self, i: usize, total: u64, outer: Cut, a: u64, b: u64) -> CutOut {
-        let Some(e) = self.reauthor.get_mut(i) else { return CutOut::Nothing };
-        let exact = e.cut.exact;
-        let (s0, e0) = outer.effective(total);
-        let e0 = e0.min(total);
-        let left = a > s0 + CUT_EDGE_MS;
-        let right = b + CUT_EDGE_MS < e0;
-        match (left, right) {
-            (false, false) => {
-                e.cut = Cut { exact, ..outer };
-                CutOut::Nothing
+    /// Plan für die Ausgabe: Einträge im Schnittmodus „Ausschneiden“ werden zu Einträgen
+    /// mit einfachem Schnitt. Liegt vor und nach dem entfernten Stück etwas, entstehen zwei
+    /// Teile, die als ein Titel nahtlos ineinander übergehen (siehe [`Plan::joins_prev`]);
+    /// die Blende der Nahtstelle wird zur Aus- bzw. Einblende der Teile.
+    pub fn expanded(&self, disc: &Disc) -> Plan {
+        let mut out = self.clone();
+        if !self.reauthor.iter().any(|e| e.cut.remove) {
+            return out;
+        }
+        out.reauthor = Vec::with_capacity(self.reauthor.len() + 1);
+        for e in &self.reauthor {
+            if !e.cut.remove {
+                out.reauthor.push(e.clone());
+                continue;
             }
-            (true, false) => {
-                e.cut = Cut { start_ms: outer.start_ms, end_ms: Some(a), exact };
-                CutOut::Trimmed
-            }
-            (false, true) => {
-                e.cut = Cut { start_ms: Some(b), end_ms: outer.end_ms, exact };
-                CutOut::Trimmed
-            }
-            (true, true) => {
-                let mut second = e.clone();
-                e.cut = Cut { start_ms: outer.start_ms, end_ms: Some(a), exact };
-                e.fade.fade_out = FadeKind::None;
-                second.cut = Cut { start_ms: Some(b), end_ms: outer.end_ms, exact };
-                second.fade.fade_in = FadeKind::None;
-                second.name = None;
-                second.joined = true;
-                self.reauthor.insert(i + 1, second);
-                CutOut::Split
+            let total = entry_duration_ms(disc, e);
+            for (k, (cut, fade)) in e.output_parts(total).into_iter().enumerate() {
+                let mut p = e.clone();
+                p.cut = cut;
+                p.fade = fade;
+                if k > 0 {
+                    p.name = None;
+                    p.joined = true;
+                }
+                out.reauthor.push(p);
             }
         }
+        out
     }
 
     /// Welche Einträge zusammen einen Titel der neuen DVD bilden (Indizes in `reauthor`).
@@ -849,7 +906,7 @@ pub fn merge_entries(disc: &Disc, parts: &[ReauthorEntry]) -> Result<ReauthorEnt
     let base = chapter_start(first_chapter);
     let mut m = ReauthorEntry::new(title, first_chapter, last_chapter, first.settings.clone());
     let exact = parts.iter().any(|p| p.cut.exact);
-    m.cut = Cut { start_ms: Some(spans[0].0 - base), end_ms: Some(spans[spans.len() - 1].1 - base), exact };
+    m.cut = Cut { start_ms: Some(spans[0].0 - base), end_ms: Some(spans[spans.len() - 1].1 - base), exact, remove: false };
     m.fade = first.fade;
     m.fade.fade_out = last.fade.fade_out;
     // „Name – Teil 2“ wird wieder „Name“
@@ -901,9 +958,7 @@ pub fn entry_kept_fraction(disc: &Disc, entry: &ReauthorEntry) -> f64 {
     if total == 0 {
         return 1.0;
     }
-    let end = entry.cut.end().min(total);
-    let start = entry.cut.start().min(end);
-    (end - start) as f64 / total as f64
+    entry.cut.kept_ms(total) as f64 / total as f64
 }
 
 /// Gängige Rohlingsgrößen.
@@ -933,7 +988,7 @@ mod fade_tests {
 
     #[test]
     fn separate_fade_durations() {
-        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_000, ms_out: 3_000, audio: false };
+        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_000, ms_out: 3_000, audio: false, ..Default::default() };
         assert_eq!(f.lens(0.0, 20_000.0), (1_000.0, 3_000.0));
         assert_eq!(f.at(5_000.0, 0.0, 20_000.0), None);
         let (a, k) = f.at(17_500.0, 0.0, 20_000.0).unwrap();
@@ -945,7 +1000,7 @@ mod fade_tests {
 
     #[test]
     fn whole_title_view_outside_cut_is_untouched() {
-        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::Black, ms: 2_000, ms_out: 0, audio: true };
+        let f = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::Black, ms: 2_000, ms_out: 0, audio: true, ..Default::default() };
         // Vor und hinter dem Schnitt: im Export ganz schwarz, in der Gesamtansicht unverändert
         assert_eq!(f.at(500.0, 1_000.0, 9_000.0).map(|x| x.0), Some(0.0));
         assert_eq!(f.at_inside(500.0, 1_000.0, 9_000.0), None);

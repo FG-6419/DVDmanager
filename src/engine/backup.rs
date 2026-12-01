@@ -1134,6 +1134,9 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
             tr!("Diese DVD ist kopiergeschützt (CSS). Das Programm verarbeitet nur ungeschützte Inhalte.", "This DVD is copy-protected (CSS). The program only processes unprotected content.").to_string(),
         );
     }
+    // Schnittmodus „Ausschneiden“: in nahtlos verbundene Teile zerlegen
+    let expanded = BackupRequest { disc: req.disc.clone(), plan: req.plan.expanded(disc), output: req.output.clone(), deep_analysis: req.deep_analysis };
+    let req = &expanded;
 
     let total_in = match req.plan.mode {
         Mode::FullDisc => disc.total_sectors,

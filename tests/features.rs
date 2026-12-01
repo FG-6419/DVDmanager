@@ -199,7 +199,7 @@ fn custom_chapter_marks() {
     // 2) Marken mit Schnitt: Zeiten verschieben sich um den Anfang, Marken außerhalb entfallen.
     let cut_in = total / 8;
     let cut_out = total * 5 / 8;
-    e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact: false };
+    e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact: false, remove: false };
     e.chapter_marks = Some(vec![total / 16, total / 4, total / 2, total * 3 / 4]);
     let want = e.output_marks(&disc).unwrap();
     assert_eq!(want.len(), 2, "nur die Marken im Schnitt bleiben");
@@ -241,7 +241,7 @@ fn chapters_at_cuts() {
     let mut lens = Vec::new();
     for (k, (a, b, exact)) in parts.iter().enumerate() {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact: *exact };
+        e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact: *exact, remove: false };
         if k == 2 {
             e.chapter_marks = Some(vec![a + (b - a) / 2]);
         }
@@ -276,8 +276,9 @@ fn chapters_at_cuts() {
     assert_eq!(plan.title_groups(&disc).len(), 3);
 }
 
-/// Ausschneiden: Das markierte Stück entfällt, der Rest davor und danach bleibt ein Titel
-/// ohne zusätzliches Kapitel an der Schnittstelle.
+/// Schnittmodus „Ausschneiden“: Das Stück zwischen den Marken entfällt, der Rest davor und
+/// danach bleibt ein Titel ohne zusätzliches Kapitel an der Nahtstelle. Blenden: am Anfang
+/// und Ende wie gewohnt, dazu eine eigene an der Nahtstelle.
 #[test]
 fn cut_out_middle_piece() {
     let w = work("ausschneiden");
@@ -287,24 +288,34 @@ fn cut_out_middle_piece() {
     let t = &disc.titles[ti];
     let last = t.chapters.len() - 1;
     let total = t.ms;
+    let (a, b) = (total * 2 / 5, total * 3 / 5);
+    let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
+    e.cut = Cut { start_ms: Some(a), end_ms: Some(b), exact: true, remove: true };
+    e.fade = Fades { fade_in: FadeKind::White, seam: FadeKind::Black, seam_ms: 1_500, ..Default::default() };
+    // Marken davor, im entfernten Stück und danach
+    e.chapter_marks = Some(vec![a / 2, (a + b) / 2, b + (total - b) / 2]);
+    assert_eq!(e.cut.kept_ranges(total), vec![(0, a), (b, total)]);
+    assert_eq!(e.cut.kept_ms(total), a + total - b);
+    assert!(e.cut.is_trim(total));
+    // Die Marke im entfernten Stück entfällt, die danach rückt um dessen Länge nach vorn
+    assert_eq!(e.output_marks(&disc).unwrap(), vec![a / 2, a + (total - b) / 2]);
+    assert_eq!(e.chapter_count(&disc), 3);
+
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
-    let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-    e.chapter_marks = Some(Vec::new());
-    e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ..Default::default() };
-    plan.reauthor.push(e);
-    // Ein Stück davor gekürzt (vorheriger Schnitt), dann die Mitte ausschneiden
-    let outer = Cut { start_ms: Some(1_000), end_ms: None, exact: false };
-    let (a, b) = (total * 2 / 5, total * 3 / 5);
-    assert_eq!(plan.cut_out(0, total, outer, a, b), CutOut::Split);
-    assert_eq!(plan.reauthor.len(), 2);
-    assert_eq!((plan.reauthor[0].cut.start_ms, plan.reauthor[0].cut.end_ms), (Some(1_000), Some(a)));
-    assert_eq!((plan.reauthor[1].cut.start_ms, plan.reauthor[1].cut.end_ms), (Some(b), None));
-    // Blenden nur am äußeren Anfang und Ende
-    assert_eq!((plan.reauthor[0].fade.fade_in, plan.reauthor[0].fade.fade_out), (FadeKind::Black, FadeKind::None));
-    assert_eq!((plan.reauthor[1].fade.fade_in, plan.reauthor[1].fade.fade_out), (FadeKind::None, FadeKind::White));
-    assert!(plan.joins_prev(1));
-    assert_eq!(plan.title_groups(&disc), vec![vec![0, 1]]);
+    plan.reauthor.push(e.clone());
+    assert_eq!(plan.title_groups(&disc).len(), 1);
+    let x = plan.expanded(&disc);
+    assert_eq!(x.reauthor.len(), 2);
+    assert_eq!((x.reauthor[0].cut.start_ms, x.reauthor[0].cut.end_ms), (Some(0), Some(a)));
+    assert_eq!((x.reauthor[1].cut.start_ms, x.reauthor[1].cut.end_ms), (Some(b), Some(total)));
+    assert!(x.reauthor.iter().all(|p| !p.cut.remove && p.fade.seam == FadeKind::None));
+    // Nahtblende: Ausblenden am Ende des ersten, Einblenden am Anfang des zweiten Teils
+    let (f0, f1) = (x.reauthor[0].fade, x.reauthor[1].fade);
+    assert_eq!((f0.fade_in, f0.fade_out, f0.out_ms()), (FadeKind::White, FadeKind::Black, 1_500.0));
+    assert_eq!((f1.fade_in, f1.fade_out, f1.in_ms()), (FadeKind::Black, FadeKind::None, 1_500.0));
+    assert!(x.joins_prev(1));
+    assert_eq!(x.title_groups(&disc), vec![vec![0, 1]]);
 
     let out = w.join("dvd");
     let s = run_backup(open_analysed(&src), plan.clone(), Output::Folder(out.clone()));
@@ -312,35 +323,34 @@ fn cut_out_middle_piece() {
     check_cells(&vdir);
     let re = open_analysed(&vdir);
     assert_eq!(re.titles.len(), 1, "ein Titel");
-    assert_eq!(re.titles[0].chapters.len(), 1, "kein Kapitel an der Schnittstelle");
-    let want = (a - 1_000) + (total - b);
-    assert!(re.titles[0].ms.abs_diff(want) <= 1_500, "Länge {} statt {want}", re.titles[0].ms);
+    let starts: Vec<u64> = re.titles[0].chapters.iter().map(|c| c.start_ms).collect();
+    println!("Kapitel {starts:?}, Länge {} statt {}", re.titles[0].ms, a + total - b);
+    assert_eq!(starts.len(), 3, "zwei Marken, keine an der Nahtstelle");
+    assert!(re.titles[0].ms.abs_diff(a + total - b) <= 1_000, "Länge {}", re.titles[0].ms);
     assert!(s.check.expect("Prüfung fehlt").is_clean());
+    // Bild: an der Nahtstelle schwarz, davor und danach hell
+    let rt = longest_title(&re);
+    let before = brightness(&re, rt, a as f64 - 3_000.0);
+    let seam = brightness(&re, rt, a as f64 - 60.0);
+    let after = brightness(&re, rt, a as f64 + 3_000.0);
+    println!("Helligkeit vor {before:.0}, Naht {seam:.0}, danach {after:.0}");
+    assert!(seam < 25.0 && before > seam + 30.0 && after > seam + 30.0);
 
-    // Verschieben hebt die Verbindung auf: dann zwei Titel
-    let mut moved = plan.clone();
-    moved.reauthor.swap(0, 1);
-    assert!(!moved.joins_prev(0) && !moved.joins_prev(1));
-    assert_eq!(moved.title_groups(&disc).len(), 2);
-    // Eine Kopie des zweiten Teils dahinter hängt nicht an ihm
-    let mut dup = plan.clone();
-    let copy = dup.reauthor[1].clone();
-    dup.reauthor.push(copy);
-    assert!(!dup.joins_prev(2));
-
-    // Stück am Anfang bzw. Ende: nur kürzen; alles markiert: nichts ändern
-    let mut p = Plan::new(NO_TARGET);
-    p.mode = Mode::Reauthor;
-    p.reauthor.push(ReauthorEntry::new(ti, 0, last, ItemSettings::default()));
-    assert_eq!(p.cut_out(0, total, Cut::default(), 0, total / 3), CutOut::Trimmed);
-    assert_eq!((p.reauthor[0].cut.start_ms, p.reauthor[0].cut.end_ms), (Some(total / 3), None));
-    assert_eq!(p.cut_out(0, total, Cut::default(), total / 2, total), CutOut::Trimmed);
-    assert_eq!(p.reauthor[0].cut.end_ms, Some(total / 2));
-    assert_eq!(p.cut_out(0, total, Cut::whole(total, false), 0, total), CutOut::Nothing);
-    assert_eq!(p.reauthor.len(), 1);
-    // Ältere Projekte ohne das Feld laden weiter
-    let json = serde_json::to_string(&p.reauthor[0]).unwrap();
-    assert!(!json.contains("joined"));
+    // Stück am Anfang: nur der Teil danach bleibt, mit der Ausblende des Eintrags
+    let mut p = plan.clone();
+    p.reauthor[0].cut = Cut { start_ms: Some(0), end_ms: Some(a), exact: false, remove: true };
+    p.reauthor[0].fade.fade_out = FadeKind::White;
+    let x = p.expanded(&disc);
+    assert_eq!(x.reauthor.len(), 1);
+    assert_eq!((x.reauthor[0].cut.start_ms, x.reauthor[0].fade.fade_in, x.reauthor[0].fade.fade_out), (Some(a), FadeKind::White, FadeKind::White));
+    // Alles markiert: nichts bleibt; nur eine Marke: nichts wird ausgeschnitten
+    p.reauthor[0].cut = Cut { start_ms: Some(0), end_ms: Some(total), exact: false, remove: true };
+    assert!(p.expanded(&disc).reauthor.is_empty());
+    p.reauthor[0].cut = Cut { start_ms: Some(a), end_ms: None, exact: false, remove: true };
+    assert_eq!(p.reauthor[0].cut.kept_ranges(total), vec![(0, total)]);
+    // Ohne den Modus bleiben Projektdateien wie bisher
+    let json = serde_json::to_string(&ReauthorEntry::new(ti, 0, last, ItemSettings::default())).unwrap();
+    assert!(!json.contains("remove") && !json.contains("seam") && !json.contains("joined"));
     let _ = std::fs::remove_dir_all(&w);
 }
 
@@ -460,7 +470,7 @@ fn separate_files() {
     plan.mode = Mode::Reauthor;
     for (a, b) in [(0, total / 3), (total / 3, total * 2 / 3)] {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(a), end_ms: Some(b), exact: false };
+        e.cut = Cut { start_ms: Some(a), end_ms: Some(b), exact: false, remove: false };
         plan.reauthor.push(e);
     }
     let names = ["Teil eins", "Teil zwei"];
@@ -512,7 +522,7 @@ fn mkv_with_chapters() {
     let mut lens = Vec::new();
     for (k, (a, b, exact)) in parts.iter().enumerate() {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact: *exact };
+        e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact: *exact, remove: false };
         if k == 2 {
             e.chapter_marks = Some(vec![a + (b - a) / 2]);
         }
@@ -701,9 +711,9 @@ fn fades_at_cut_points() {
     // (bildgenau, Ton mitblenden)
     for (exact, audio) in [(true, true), (false, true), (true, false)] {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact };
+        e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact, remove: false };
         // Einblende 1,5 s, Ausblende 3 s
-        e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_500, ms_out: 3_000, audio };
+        e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ms: 1_500, ms_out: 3_000, audio, ..Default::default() };
         let mut plan = Plan::new(NO_TARGET);
         plan.mode = Mode::Reauthor;
         plan.reauthor.push(e);
@@ -870,7 +880,7 @@ fn mpeg_timestamps_continuous() {
     };
     let part = |t: usize, a: u64, b: u64, exact: bool| {
         let mut e = whole(t);
-        e.cut = Cut { start_ms: Some(a), end_ms: Some(b), exact };
+        e.cut = Cut { start_ms: Some(a), end_ms: Some(b), exact, remove: false };
         e
     };
     // Wie „In Einzeltitel zerlegen“: ein Kapitel je Eintrag, ohne Schnitt
@@ -938,7 +948,7 @@ fn open_single_mpeg_and_vob_files() {
         let mut plan = Plan::new(NO_TARGET);
         plan.mode = Mode::Reauthor;
         let mut e = ReauthorEntry::new(t, 0, disc.titles[t].chapters.len() - 1, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(3_000), end_ms: Some(23_000), exact };
+        e.cut = Cut { start_ms: Some(3_000), end_ms: Some(23_000), exact, remove: false };
         plan.reauthor.push(e);
         plan.verify = false;
         plan
@@ -963,7 +973,7 @@ fn open_single_mpeg_and_vob_files() {
         let mut plan = Plan::new(NO_TARGET);
         plan.mode = Mode::Reauthor;
         let mut e = ReauthorEntry::new(0, 0, d.titles[0].chapters.len() - 1, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(2_000), end_ms: Some(12_000), exact: true };
+        e.cut = Cut { start_ms: Some(2_000), end_ms: Some(12_000), exact: true, remove: false };
         plan.reauthor.push(e);
         let out = w.join(format!("wieder_{}.mpg", file.extension().unwrap().to_string_lossy()));
         let s = run_backup(d, plan, Output::Mpeg { path: out.clone(), audio: None });
@@ -995,7 +1005,7 @@ fn open_single_mpeg_and_vob_files() {
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
     let mut e = ReauthorEntry::new(second, 0, d.titles[second].chapters.len() - 1, ItemSettings::default());
-    e.cut = Cut { start_ms: Some(4_000), end_ms: Some(14_000), exact: true };
+    e.cut = Cut { start_ms: Some(4_000), end_ms: Some(14_000), exact: true, remove: false };
     plan.reauthor.push(e);
     let s = run_backup(d, plan, Output::Mpeg { path: w.join("zweiter_Neu.mpg"), audio: None });
     let check = s.check.unwrap();
@@ -1108,10 +1118,10 @@ fn real_media_file() {
     let (a1, b1) = part(0.1, 0.45, 30_000);
     let (a2, b2) = part(0.55, 0.9, 20_000);
     let mut e = ReauthorEntry::new(0, 0, t.chapters.len() - 1, ItemSettings::default());
-    e.cut = Cut { start_ms: Some(a1), end_ms: Some(b1), exact: true };
+    e.cut = Cut { start_ms: Some(a1), end_ms: Some(b1), exact: true, remove: false };
     plan.reauthor.push(e);
     let mut e2 = ReauthorEntry::new(0, 0, t.chapters.len() - 1, ItemSettings::default());
-    e2.cut = Cut { start_ms: Some(a2), end_ms: Some(b2), exact: false };
+    e2.cut = Cut { start_ms: Some(a2), end_ms: Some(b2), exact: false, remove: false };
     plan.reauthor.push(e2);
     plan.sheet_secs = Some(10);
     let s = run_backup(d, plan, Output::Mpeg { path: w.join("ausschnitt.mpg"), audio: None });
@@ -1170,7 +1180,7 @@ fn output_check_and_overview_picture() {
         plan.mode = Mode::Reauthor;
         for t in 0..2 {
             let mut e = ReauthorEntry::new(t, 0, disc.titles[t].chapters.len() - 1, ItemSettings::default());
-            e.cut = Cut { start_ms: Some(1_000), end_ms: Some(9_000), exact: true };
+            e.cut = Cut { start_ms: Some(1_000), end_ms: Some(9_000), exact: true, remove: false };
             plan.reauthor.push(e);
         }
         plan.sheet_secs = Some(3);
@@ -1278,7 +1288,7 @@ fn real_disc_audio_splices() {
         plan.mode = Mode::Reauthor;
         for (a, b) in &cuts {
             let mut e = ReauthorEntry::new(title, chapter, chapter, ItemSettings::default());
-            e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact };
+            e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact, remove: false };
             plan.reauthor.push(e);
         }
         let out = w.join(format!("schnitt_{exact}.mpg"));
@@ -1421,7 +1431,7 @@ fn progress_counts_only_cut_parts() {
     plan.mode = Mode::Reauthor;
     for k in 0..4u64 {
         let mut p = whole.clone();
-        p.cut = Cut { start_ms: Some(total * k / 4), end_ms: Some(total * (k + 1) / 4), exact: false };
+        p.cut = Cut { start_ms: Some(total * k / 4), end_ms: Some(total * (k + 1) / 4), exact: false, remove: false };
         plan.reauthor.push(p);
     }
     let (tx, rx) = channel();
@@ -1524,7 +1534,7 @@ fn merge_parts_back_into_one() {
         .enumerate()
         .map(|(k, b)| {
             let mut p = whole.clone();
-            p.cut = Cut { start_ms: Some(b[0]), end_ms: Some(b[1]), exact: true };
+            p.cut = Cut { start_ms: Some(b[0]), end_ms: Some(b[1]), exact: true, remove: false };
             p.name = Some(format!("Film – Teil {}", k + 1));
             p
         })
@@ -1555,10 +1565,10 @@ fn merge_parts_back_into_one() {
 
     // 4) Eigene Marken bleiben, die Naht wird eine Marke
     let mut a = whole.clone();
-    a.cut = Cut { start_ms: Some(0), end_ms: Some(total / 2), exact: true };
+    a.cut = Cut { start_ms: Some(0), end_ms: Some(total / 2), exact: true, remove: false };
     a.chapter_marks = Some(vec![total / 4]);
     let mut b = whole.clone();
-    b.cut = Cut { start_ms: Some(total / 2), end_ms: Some(total), exact: true };
+    b.cut = Cut { start_ms: Some(total / 2), end_ms: Some(total), exact: true, remove: false };
     let m = merge_entries(&disc, &[a, b]).unwrap();
     let marks = m.chapter_marks.unwrap();
     assert!(marks.iter().any(|x| x.abs_diff(total / 4) < 50) && marks.iter().any(|x| x.abs_diff(total / 2) < 50), "{marks:?}");
@@ -1642,7 +1652,7 @@ fn open_own_mkv_file() {
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
     let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
-    e.cut = Cut { start_ms: Some(2_000), end_ms: Some(42_000), exact: true };
+    e.cut = Cut { start_ms: Some(2_000), end_ms: Some(42_000), exact: true, remove: false };
     e.chapter_marks = Some(vec![12_000, 22_000, 32_000]);
     plan.reauthor.push(e);
     let mkv = w.join("film.mkv");
@@ -1672,7 +1682,7 @@ fn open_own_mkv_file() {
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
     let mut e = ReauthorEntry::new(0, 0, t.chapters.len() - 1, ItemSettings::default());
-    e.cut = Cut { start_ms: Some(5_000), end_ms: Some(25_000), exact: true };
+    e.cut = Cut { start_ms: Some(5_000), end_ms: Some(25_000), exact: true, remove: false };
     plan.reauthor.push(e);
     let out = w.join("wieder.mpg");
     let s = run_backup(d, plan, Output::Mpeg { path: out, audio: None });

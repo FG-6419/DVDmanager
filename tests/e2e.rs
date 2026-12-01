@@ -770,7 +770,7 @@ fn cutting_titles() {
 
     for exact in [false, true] {
         let mut e = ReauthorEntry::new(main, 0, last, ItemSettings { video: VideoMode::Keep, ..Default::default() });
-        e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact };
+        e.cut = Cut { start_ms: Some(cut_in), end_ms: Some(cut_out), exact, remove: false };
         let mut plan = Plan::new(disc.total_sectors);
         plan.mode = Mode::Reauthor;
         plan.reauthor.push(e);

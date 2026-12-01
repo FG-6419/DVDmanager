@@ -202,7 +202,7 @@ mod tests {
         plan.items.insert(ItemId::Title(1), ItemSettings { video: VideoMode::Custom(0.6), ..Default::default() });
         plan.items.insert(ItemId::Menu(0), ItemSettings { video: VideoMode::Still, ..Default::default() });
         let mut e = ReauthorEntry::new(1, 0, 2, ItemSettings::default());
-        e.cut = Cut { start_ms: Some(1000), end_ms: Some(9000), exact: true };
+        e.cut = Cut { start_ms: Some(1000), end_ms: Some(9000), exact: true, remove: false };
         e.chapter_marks = Some(vec![3000, 6000]);
         e.settings.audio[2] = false;
         plan.reauthor.push(e);

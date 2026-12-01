@@ -88,20 +88,6 @@ pub struct MarkConflict {
     pub moved_from: Option<u64>,
 }
 
-/// Rückfrage nach dem Setzen des Schnitt-Endes: Bereich als Titel behalten oder ausschneiden.
-#[derive(Clone, Copy, Debug)]
-pub struct CutChoice {
-    /// Eintrag in der Liste „Neue DVD“
-    pub entry: usize,
-    /// Schnitt vor dem Setzen der Marken; was davon außerhalb von `a..b` liegt, bleibt
-    /// beim Ausschneiden erhalten.
-    pub outer: discslim::engine::plan::Cut,
-    pub a: u64,
-    pub b: u64,
-    /// Länge des Eintrags
-    pub total: u64,
-}
-
 pub struct BackupDialog {
     pub kind: OutputKind,
     pub folder: String,
@@ -393,11 +379,6 @@ pub struct App {
     last_mark: Option<(usize, u64, bool)>,
     /// Neue oder verschobene Kapitelmarke zu nah an einer vorhandenen: Rückfrage offen
     mark_conflict: Option<MarkConflict>,
-    /// Schnitt eines Eintrags vor dem Setzen des Anfangs (Eintrag, Titel, Kapitel, Schnitt),
-    /// damit beim Ausschneiden der Rest davor und danach erhalten bleibt
-    cut_before: Option<(usize, (usize, usize, usize), discslim::engine::plan::Cut)>,
-    /// Schnitt-Ende gesetzt: Rückfrage „neuer Titel“ oder „ausschneiden“ offen
-    cut_choice: Option<CutChoice>,
     /// Stapelverarbeitung
     queue: Queue,
     queue_open: bool,
@@ -593,8 +574,6 @@ impl App {
             notice: None,
             last_mark: None,
             mark_conflict: None,
-            cut_before: None,
-            cut_choice: None,
             queue: Queue::default(),
             queue_open: false,
             scene_dlg: None,
@@ -1357,13 +1336,14 @@ impl App {
                 if let Some(d) = self.disc.clone() {
                     let t = &d.titles[0];
                     let mut e = discslim::engine::plan::ReauthorEntry::new(0, 0, t.chapters.len().saturating_sub(1), Default::default());
-                    e.cut = discslim::engine::plan::Cut { start_ms: Some(8_000), end_ms: Some(41_500), exact: true };
+                    e.cut = discslim::engine::plan::Cut { start_ms: Some(8_000), end_ms: Some(41_500), exact: true, remove: false };
                     e.fade = discslim::engine::plan::Fades {
                         fade_in: discslim::engine::plan::FadeKind::Black,
                         fade_out: discslim::engine::plan::FadeKind::White,
                         ms: 1_500,
                         ms_out: 3_000,
                         audio: false,
+                        ..Default::default()
                     };
                     self.plan.reauthor.push(e);
                 }
@@ -1409,7 +1389,7 @@ impl App {
                 if let Some(d) = self.disc.clone() {
                     for (i, t) in d.titles.iter().enumerate() {
                         let mut e = discslim::engine::plan::ReauthorEntry::new(i, 0, t.chapters.len().saturating_sub(1), Default::default());
-                        e.cut = discslim::engine::plan::Cut { start_ms: Some(1_000), end_ms: Some(1_600), exact: true };
+                        e.cut = discslim::engine::plan::Cut { start_ms: Some(1_000), end_ms: Some(1_600), exact: true, remove: false };
                         self.plan.reauthor.push(e);
                     }
                 }
@@ -1423,7 +1403,7 @@ impl App {
                     for (i, t) in d.titles.iter().enumerate() {
                         let mut e = discslim::engine::plan::ReauthorEntry::new(i, 0, t.chapters.len().saturating_sub(1), Default::default());
                         let total = discslim::engine::plan::entry_duration_ms(&d, &e);
-                        e.cut = discslim::engine::plan::Cut { start_ms: Some(total.saturating_sub(600)), end_ms: Some(total), exact: true };
+                        e.cut = discslim::engine::plan::Cut { start_ms: Some(total.saturating_sub(600)), end_ms: Some(total), exact: true, remove: false };
                         self.plan.reauthor.push(e);
                     }
                 }
@@ -1436,7 +1416,7 @@ impl App {
                 if let Some(d) = self.disc.clone() {
                     for (i, t) in d.titles.iter().enumerate().take(2) {
                         let mut e = discslim::engine::plan::ReauthorEntry::new(i, 0, t.chapters.len().saturating_sub(1), Default::default());
-                        e.cut = discslim::engine::plan::Cut { start_ms: Some(2_000), end_ms: Some(6_000), exact: true };
+                        e.cut = discslim::engine::plan::Cut { start_ms: Some(2_000), end_ms: Some(6_000), exact: true, remove: false };
                         self.plan.reauthor.push(e);
                     }
                 }
@@ -1476,7 +1456,7 @@ impl App {
                     let exact = variant != "samekey";
                     for (t, a, b) in parts {
                         let mut e = discslim::engine::plan::ReauthorEntry::new(t, 0, d.titles[t].chapters.len().saturating_sub(1), Default::default());
-                        e.cut = discslim::engine::plan::Cut { start_ms: Some(a), end_ms: Some(b), exact };
+                        e.cut = discslim::engine::plan::Cut { start_ms: Some(a), end_ms: Some(b), exact, remove: false };
                         self.plan.reauthor.push(e);
                     }
                 }
@@ -1512,7 +1492,7 @@ impl App {
                 self.plan.mode = Mode::Reauthor;
                 if let Some(d) = self.disc.clone() {
                     let mut e = discslim::engine::plan::ReauthorEntry::new(0, 0, d.titles[0].chapters.len().saturating_sub(1), Default::default());
-                    e.cut = discslim::engine::plan::Cut { start_ms: Some(5_000), end_ms: Some(60_000), exact: true };
+                    e.cut = discslim::engine::plan::Cut { start_ms: Some(5_000), end_ms: Some(60_000), exact: true, remove: false };
                     e.name = Some("Film".into());
                     e.fade.fade_in = discslim::engine::plan::FadeKind::Black;
                     e.fade.fade_out = discslim::engine::plan::FadeKind::White;
@@ -1707,7 +1687,7 @@ impl App {
                     for (i, t) in d.titles.iter().enumerate() {
                         let mut e = discslim::engine::plan::ReauthorEntry::new(i, 0, t.chapters.len().saturating_sub(1), Default::default());
                         let total = discslim::engine::plan::entry_duration_ms(&d, &e);
-                        e.cut = discslim::engine::plan::Cut { start_ms: Some(2_000), end_ms: Some(total.saturating_sub(3_000)), exact: false };
+                        e.cut = discslim::engine::plan::Cut { start_ms: Some(2_000), end_ms: Some(total.saturating_sub(3_000)), exact: false, remove: false };
                         self.plan.reauthor.push(e);
                     }
                 }
@@ -1814,26 +1794,21 @@ impl App {
                 }
                 self.dev_state = Some("markconflict".into());
             }
-            ("cutchoice", 5) | ("cutout", 5) => {
-                // Wie „chapters“; Ende gesetzt, Rückfrage offen bzw. Mitte ausgeschnitten
-                let me = self.dev_state.clone();
+            ("cutremove", 5) => {
+                // Wie „chapters“, Schnittmodus „Ausschneiden“ mit Blende an der Nahtstelle
                 self.dev_state = Some("chapters".into());
                 self.apply_dev_state(ctx);
                 if let Some(d) = self.disc.clone() {
-                    let total = discslim::engine::plan::entry_duration_ms(&d, &self.plan.reauthor[0]);
-                    let outer = discslim::engine::plan::Cut::default();
-                    let (a, b) = (total * 2 / 5, total * 3 / 5);
-                    if me.as_deref() == Some("cutchoice") {
-                        self.plan.reauthor[0].cut = discslim::engine::plan::Cut { start_ms: Some(a), end_ms: Some(b), exact: false };
-                        self.cut_choice = Some(CutChoice { entry: 0, outer, a, b, total });
-                    } else {
-                        self.plan.cut_out(0, total, outer, a, b);
-                        self.sel = Selection::Entry(1);
-                        self.last_mark = None;
-                    }
+                    let e = &mut self.plan.reauthor[0];
+                    let total = discslim::engine::plan::entry_duration_ms(&d, e);
+                    e.cut = discslim::engine::plan::Cut { start_ms: Some(total * 2 / 5), end_ms: Some(total * 3 / 5), exact: true, remove: true };
+                    e.fade.fade_in = discslim::engine::plan::FadeKind::Black;
+                    e.fade.seam = discslim::engine::plan::FadeKind::Black;
+                    e.fade.seam_ms = 1_500;
+                    self.last_mark = None;
                     self.preview.dirty = true;
                 }
-                self.dev_state = me;
+                self.dev_state = Some("cutremove".into());
             }
             ("queue", 5) => {
                 use discslim::engine::batch::{AutoSettings, BatchItem, PlanSource, Status};

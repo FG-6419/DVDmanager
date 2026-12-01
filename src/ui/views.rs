@@ -495,8 +495,6 @@ impl App {
             for i in 0..n {
                 let e = self.plan.reauthor[i].clone();
                 let Some((name, chapters, size)) = entry_info(disc, i, &e) else { continue };
-                // Teil nach einem ausgeschnittenen Stück: läuft im Titel davor weiter
-                let chapters = if self.plan.joins_prev(i) { trf!("{} Fortsetzung · {chapters}", "{} Continued · {chapters}", ic::LINK_SIMPLE) } else { chapters };
                 // Bei "Alle Schnitte" folgt die Auswahl dem laufenden Eintrag (siehe sync_preview)
                 let current = self.sel == Selection::Entry(i);
                 let selected = current || self.marked.contains(&i);
@@ -824,8 +822,10 @@ impl App {
 
         // Zeiten der beiden Bilder
         let total = entry_duration_ms(disc, e);
-        let (s, end) = e.cut.effective(total);
-        let end = end.min(total);
+        // Erstes und letztes Bild der Ausgabe (beim Ausschneiden: Anfang und Ende des Titels)
+        let ranges = e.cut.kept_ranges(total);
+        let s = ranges.first().map_or(0, |r| r.0);
+        let end = ranges.last().map_or(total, |r| r.1).min(total);
         let end_frame = end.saturating_sub(40).max(s);
         let seg = || discslim::engine::preview::title_segments(disc, e.title, e.first_chapter, e.last_chapter);
         let hover_pos = ui.ctx().pointer_hover_pos();
@@ -947,8 +947,9 @@ impl App {
             self.preview.dirty = true;
             // Bei "Alle Schnitte" springt die Wiedergabe zu diesem Eintrag
             if self.preview.program {
-                if let Some(c) = self.preview.prog.get(g).copied() {
-                    self.preview.prog_goto(g, c.1);
+                if let Some(k) = self.preview.clip_of_entry(g) {
+                    let a = self.preview.prog[k].1;
+                    self.preview.prog_goto(k, a);
                 }
             }
         }
@@ -1088,6 +1089,10 @@ impl App {
     /// Kapitelanfänge im geschnittenen Bereich von Eintrag `i`, an denen geteilt werden kann:
     /// die eigenen Kapitelmarken, sonst die Kapitel der DVD.
     pub(super) fn chapter_split_points(disc: &Disc, e: &ReauthorEntry) -> Vec<u64> {
+        // Beim Ausschneiden nicht: die Teile gehören zusammen
+        if e.cut.remove {
+            return Vec::new();
+        }
         let total = entry_duration_ms(disc, e);
         let (a, b) = e.cut.effective(total);
         let b = b.min(total);
@@ -1116,7 +1121,7 @@ impl App {
             .enumerate()
             .map(|(k, w)| {
                 let mut p = ReauthorEntry::new(e.title, e.first_chapter, e.last_chapter, e.settings.clone());
-                p.cut = Cut { start_ms: Some(w[0]), end_ms: Some(w[1]), exact: e.cut.exact };
+                p.cut = Cut { start_ms: Some(w[0]), end_ms: Some(w[1]), exact: e.cut.exact, remove: false };
                 p.fade = e.fade.clone();
                 if k > 0 {
                     p.fade.fade_in = FadeKind::None;
@@ -1468,22 +1473,26 @@ impl App {
         }
     }
 
-    /// Schnittmarken eines Eintrags: Anfang und Ende, wahlweise bildgenau.
+    /// Schnittmarken eines Eintrags: Anfang und Ende, wahlweise bildgenau. Zwei Modi:
+    /// „Behalten“ (nur das Stück zwischen den Marken bleibt) und „Ausschneiden“ (das
+    /// Stück entfällt, was davor und danach liegt, wird zusammengeführt).
     fn view_cut(&mut self, ui: &mut Ui, disc: &Disc, i: usize) {
         let p = self.pal;
         let now = self.marker_time(i);
         let total = entry_duration_ms(disc, &self.plan.reauthor[i]);
         section(ui, &p, ic::SCISSORS, tr!("SCHNITT", "CUT"));
-        // Den Schnitt vor dem Setzen merken (für „Ausschneiden“ nach dem Setzen des Endes)
-        let before = self.plan.reauthor[i].cut;
+        let width = ui.available_width().min(320.0);
+        let mut remove = self.plan.reauthor[i].cut.remove;
+        let opts = [(false, tr!("Behalten", "Keep")), (true, tr!("Ausschneiden", "Cut out"))];
+        if segmented(ui, &p, &mut remove, &opts, width) {
+            self.plan.reauthor[i].cut.remove = remove;
+            self.preview.dirty = true;
+        }
+        ui.add_space(4.0);
         let cut = &mut self.plan.reauthor[i].cut;
-        let mut changed = false;
         let mut seek: Option<u64> = None;
-        let mut pinned: Option<bool> = None;
-        for (n, (label, value, empty, fallback)) in
+        for (label, value, empty, fallback) in
             [(tr!("Anfang", "Start"), &mut cut.start_ms, tr!("Titelanfang", "Title start"), 0), (tr!("Ende", "End"), &mut cut.end_ms, tr!("Titelende", "Title end"), total.saturating_sub(40))]
-                .into_iter()
-                .enumerate()
         {
             ui.horizontal(|ui| {
                 // Enger Abstand: Die Zeile muss auch in die schmalste Spalte passen, sonst
@@ -1506,12 +1515,9 @@ impl App {
                     .on_hover_text(tr!("Setzt die Marke auf das Bild, das die Vorschau gerade zeigt", "Sets the marker to the frame the preview is showing"));
                 if b.clicked() {
                     *value = now;
-                    changed = true;
-                    pinned = Some(n == 0);
                 }
                 if value.is_some() && style::icon_button(ui, &p, ic::X, tr!("Marke entfernen", "Remove marker")).clicked() {
                     *value = None;
-                    changed = true;
                 }
             });
         }
@@ -1519,16 +1525,10 @@ impl App {
             self.preview.pause();
             self.preview.seek_time(t.min(total) as f64, true);
         }
-        match pinned {
-            Some(true) => self.remember_cut(i, before),
-            Some(false) => self.offer_cut_out(i, total, before),
-            None => {}
-        }
         let cut = &mut self.plan.reauthor[i].cut;
         if let (Some(a), Some(b)) = (cut.start_ms, cut.end_ms) {
             if b <= a {
                 cut.end_ms = None;
-                changed = true;
             }
         }
         if style::check(ui, &p, &mut cut.exact, tr!("Bildgenau schneiden", "Frame-accurate cut")) {
@@ -1540,14 +1540,36 @@ impl App {
             tr!("Geschnitten wird am nächsten Schlüsselbild, also auf etwa eine halbe Sekunde genau, ganz ohne Neukodierung.", "Cuts are made at the nearest keyframe, accurate to about half a second, without any re-encoding.")
         };
         ui.label(RichText::new(hint).size(12.5).color(p.muted));
-        if cut.is_trim(total) {
-            let len = cut.end().min(total).saturating_sub(cut.start());
-            ui.label(RichText::new(trf!("Länge nach dem Schnitt: {}", "Length after cut: {}", fmt_time(len))).size(13.0));
+        if cut.remove {
+            let text = if cut.start_ms.is_none() || cut.end_ms.is_none() {
+                tr!(
+                    "Setze Anfang und Ende des Stücks, das entfallen soll. Was davor und danach liegt, läuft nahtlos als ein Titel weiter.",
+                    "Set the start and end of the piece to remove. What lies before and after plays on seamlessly as one title."
+                )
+                .to_string()
+            } else if cut.kept_ranges(total).is_empty() {
+                tr!("Damit bliebe nichts übrig.", "Nothing would remain.").to_string()
+            } else {
+                let (a, b) = cut.effective(total);
+                trf!(
+                    "Es entfallen {}. Was davor und danach liegt, läuft nahtlos als ein Titel weiter.",
+                    "{} is removed. What lies before and after plays on seamlessly as one title.",
+                    fmt_time(b.min(total).saturating_sub(a))
+                )
+            };
+            ui.label(RichText::new(text).size(12.5).color(p.muted));
         }
-        let _ = changed;
+        if cut.is_trim(total) {
+            ui.label(RichText::new(trf!("Länge nach dem Schnitt: {}", "Length after cut: {}", fmt_time(cut.kept_ms(total)))).size(13.0));
+        }
         ui.add_space(2.0);
-        let scenes = soft_button(ui, &p, &format!("{}  {}", ic::FILM_STRIP, tr!("Szenen erkennen …", "Detect scenes …")))
-            .on_hover_text(tr!("Teilt den Eintrag an Szenenwechseln in einzelne Einträge", "Splits the entry into separate entries at scene changes"));
+        let removing = self.plan.reauthor[i].cut.remove;
+        let label = format!("{}  {}", ic::FILM_STRIP, tr!("Szenen erkennen …", "Detect scenes …"));
+        let scenes = ui
+            .add_enabled_ui(!removing, |ui| soft_button(ui, &p, &label))
+            .inner
+            .on_hover_text(tr!("Teilt den Eintrag an Szenenwechseln in einzelne Einträge", "Splits the entry into separate entries at scene changes"))
+            .on_disabled_hover_text(tr!("Nicht im Modus „Ausschneiden“", "Not in “Cut out” mode"));
         if scenes.clicked() {
             let ctx = ui.ctx().clone();
             self.open_scene_dialog(i, &ctx);
@@ -1560,35 +1582,6 @@ impl App {
         }
     }
 
-    /// Merkt sich den Schnitt von Eintrag `i`, bevor sein Anfang neu gesetzt wird. Beim
-    /// Ausschneiden bleibt dann erhalten, was davor und danach schon dazugehörte.
-    pub(super) fn remember_cut(&mut self, i: usize, before: Cut) {
-        let Some(e) = self.plan.reauthor.get(i) else { return };
-        let key = (e.title, e.first_chapter, e.last_chapter);
-        // Mehrmals den Anfang setzen: der Stand vor dem ersten Mal zählt
-        if self.cut_before.is_some_and(|(k, t, _)| k == i && t == key) {
-            return;
-        }
-        self.cut_before = Some((i, key, before));
-    }
-
-    /// Nach dem Setzen des Endes: fragen, ob der Bereich als Titel bleibt oder
-    /// ausgeschnitten wird. `before` ist der Schnitt vor dem Setzen des Endes.
-    pub(super) fn offer_cut_out(&mut self, i: usize, total: u64, before: Cut) {
-        let Some(e) = self.plan.reauthor.get(i) else { return };
-        let (Some(a), Some(b)) = (e.cut.start_ms, e.cut.end_ms) else { return };
-        if b <= a {
-            return;
-        }
-        let key = (e.title, e.first_chapter, e.last_chapter);
-        let outer = match self.cut_before.take() {
-            Some((k, t, c)) if k == i && t == key => Cut { end_ms: before.end_ms, ..c },
-            // Anfang nicht in dieser Sitzung gesetzt: davor gilt der Titelanfang
-            _ => Cut { start_ms: None, end_ms: before.end_ms, exact: e.cut.exact },
-        };
-        self.cut_choice = Some(super::CutChoice { entry: i, outer, a, b, total });
-    }
-
     /// Blenden am Anfang und Ende eines Eintrags: keine, aus/nach Schwarz oder Weiß.
     fn view_fades(&mut self, ui: &mut Ui, i: usize) {
         let p = self.pal;
@@ -1598,20 +1591,23 @@ impl App {
             (FadeKind::White, tr!("Weiß", "White")),
         ];
         let Some(e) = self.plan.reauthor.get_mut(i) else { return };
+        let seam_row = e.cut.remove;
         let fade = &mut e.fade;
         ui.label(RichText::new(tr!("Blende", "Fade")).family(semibold()).size(13.0).color(p.muted));
         // Bisher galt eine Dauer für beide Blenden. Ab jetzt hat jede ihre eigene; die
         // Ausblende übernimmt beim ersten Ändern die alte gemeinsame Dauer.
         let (in_ms, out_ms) = (fade.in_ms(), fade.out_ms());
-        let mut secs = [in_ms / 1000.0, out_ms / 1000.0];
-        let mut changed = [false, false];
-        for (n, (label, value, id)) in [
+        let mut secs = [in_ms / 1000.0, out_ms / 1000.0, fade.seam_len() / 1000.0];
+        let mut changed = [false, false, false];
+        let mut rows = vec![
             (tr!("Einblenden", "Fade in"), &mut fade.fade_in, "blende-an"),
             (tr!("Ausblenden", "Fade out"), &mut fade.fade_out, "blende-ab"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        // Beim Ausschneiden: Blende an der Nahtstelle (aus- und wieder einblenden)
+        if seam_row {
+            rows.push((tr!("Nahtstelle", "At the seam"), &mut fade.seam, "blende-naht"));
+        }
+        for (n, (label, value, id)) in rows.into_iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.add_sized([86.0, 24.0], egui::Label::new(RichText::new(label).color(p.muted)));
                 let current = kinds.iter().find(|k| k.0 == *value).map(|k| k.1).unwrap_or("");
@@ -1626,14 +1622,20 @@ impl App {
                         .speed(0.05)
                         .custom_formatter(|v, _| discslim::i18n::decimal(format!("{v:.1} s")))
                         .custom_parser(|s| s.trim().trim_end_matches('s').trim().replace(',', ".").parse().ok());
-                    let r = ui.add(dv).on_hover_text(if n == 0 {
-                        tr!("Dauer der Einblende", "Fade-in duration")
-                    } else {
-                        tr!("Dauer der Ausblende", "Fade-out duration")
+                    let r = ui.add(dv).on_hover_text(match n {
+                        0 => tr!("Dauer der Einblende", "Fade-in duration"),
+                        1 => tr!("Dauer der Ausblende", "Fade-out duration"),
+                        _ => tr!(
+                            "Dauer der Aus- und der Einblende an der Nahtstelle (je Seite)",
+                            "Duration of the fade-out and fade-in at the seam (each side)"
+                        ),
                     });
                     changed[n] = r.changed();
                 }
             });
+        }
+        if changed[2] {
+            fade.seam_ms = (secs[2] * 1000.0).round() as u32;
         }
         if changed[0] {
             fade.ms_out = out_ms.round() as u32; // Ausblende behält ihre Dauer
@@ -1722,10 +1724,12 @@ impl App {
 
         let Some(e) = self.plan.reauthor.get(i) else { return };
         let total = entry_duration_ms(disc, e);
-        let (cut_a, cut_b) = e.cut.effective(total);
-        let cut_b = cut_b.min(total);
-        // Nur Marken im geschnittenen Bereich gehören zu diesem Eintrag
-        let inside = |m: u64| m > cut_a && m < cut_b;
+        // Nur Marken in dem, was nach dem Schnitt bleibt, gehören zu diesem Eintrag
+        // (beim Ausschneiden: vor und nach dem entfernten Stück)
+        let ranges = e.cut.kept_ranges(total);
+        let cut_a = ranges.first().map_or(0, |r| r.0);
+        let cut_b = ranges.last().map_or(total, |r| r.1).min(total);
+        let inside = |m: u64| ranges.iter().any(|(a, b)| m > *a && m < *b);
         let Some(marks) = e.chapter_marks.clone() else {
             let dvd: Vec<u64> = e.original_marks(disc).into_iter().filter(|m| inside(*m)).collect();
             let n = dvd.len() + 1;
@@ -2175,8 +2179,12 @@ pub(super) fn entry_info(disc: &Disc, i: usize, e: &ReauthorEntry) -> Option<(St
     size *= entry_kept_fraction(disc, e);
     let total_ms = entry_duration_ms(disc, e);
     let chapters = if e.cut.is_trim(total_ms) {
-        let len = e.cut.end().min(total_ms).saturating_sub(e.cut.start());
-        trf!("{} {} geschnitten", "{} {} cut", fmt_time(len), ic::SCISSORS)
+        let len = e.cut.kept_ms(total_ms);
+        if e.cut.remove {
+            trf!("{} {} Stück ausgeschnitten", "{} {} piece cut out", fmt_time(len), ic::SCISSORS)
+        } else {
+            trf!("{} {} geschnitten", "{} {} cut", fmt_time(len), ic::SCISSORS)
+        }
     } else {
         chapters
     };
