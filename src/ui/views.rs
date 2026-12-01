@@ -1541,7 +1541,7 @@ impl App {
         };
         ui.label(RichText::new(hint).size(12.5).color(p.muted));
         if cut.remove {
-            let text = if cut.start_ms.is_none() || cut.end_ms.is_none() {
+            let text = if !cut.is_trim(total) {
                 tr!(
                     "Setze Anfang und Ende des Stücks, das entfallen soll. Was davor und danach liegt, läuft nahtlos als ein Titel weiter.",
                     "Set the start and end of the piece to remove. What lies before and after plays on seamlessly as one title."

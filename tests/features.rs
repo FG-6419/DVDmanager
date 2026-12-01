@@ -343,9 +343,14 @@ fn cut_out_middle_piece() {
     let x = p.expanded(&disc);
     assert_eq!(x.reauthor.len(), 1);
     assert_eq!((x.reauthor[0].cut.start_ms, x.reauthor[0].fade.fade_in, x.reauthor[0].fade.fade_out), (Some(a), FadeKind::White, FadeKind::White));
-    // Alles markiert: nichts bleibt; nur eine Marke: nichts wird ausgeschnitten
-    p.reauthor[0].cut = Cut { start_ms: Some(0), end_ms: Some(total), exact: false, remove: true };
-    assert!(p.expanded(&disc).reauthor.is_empty());
+    // Vorbelegte Marken am Rand (neuer Eintrag) und Umschalten auf „Ausschneiden“: nichts
+    // wird entfernt, die Größe bleibt; nur eine Marke: ebenso
+    p.reauthor[0].cut = Cut { remove: true, ..Cut::whole(total, false) };
+    assert!(!p.reauthor[0].cut.is_trim(total));
+    assert_eq!(entry_kept_fraction(&disc, &p.reauthor[0]), 1.0);
+    let x = p.expanded(&disc);
+    assert_eq!(x.reauthor.len(), 1);
+    assert_eq!(x.reauthor[0].cut.kept_ms(total), total);
     p.reauthor[0].cut = Cut { start_ms: Some(a), end_ms: None, exact: false, remove: true };
     assert_eq!(p.reauthor[0].cut.kept_ranges(total), vec![(0, total)]);
     // Ohne den Modus bleiben Projektdateien wie bisher

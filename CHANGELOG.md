@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.070 · 2026-12-01 18:27
+
+- Schnitt „Ausschneiden“: Beim Umschalten eines frisch hinzugefügten Eintrags wurde alles ausgeschnitten (0,0 MB), weil Anfang und Ende schon am Titelanfang und -ende vorbelegt sind. Stehen beide Marken noch am Rand, wird jetzt nichts ausgeschnitten; erst wenn eine Marke versetzt wird, entfällt das Stück dazwischen. Zeitleiste und Hinweistext richten sich danach.
+
 ## 1.0.069 · 2026-12-01 17:16
 
 - Schnitt: Statt der Rückfrage aus 1.0.068 gibt es jetzt zwei Schnittmodi, umschaltbar oben im Bereich SCHNITT.

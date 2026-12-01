@@ -1692,7 +1692,8 @@ impl App {
             Selection::Entry(i) => self.plan.reauthor.get(i).filter(|e| e.cut.remove),
             _ => None,
         };
-        self.preview.cut_remove = removing.is_some();
+        // Abdunkeln nur, wenn wirklich ein Stück markiert ist (nicht bei vorbelegten Randmarken)
+        self.preview.cut_remove = removing.is_some() && cut_len.is_some();
         // Schnittansicht beim Ausschneiden: ganzer Titel, das entfernte Stück wird übersprungen
         self.preview.skip = match (removing, cut_len, self.preview.cut_view && !self.preview.program) {
             (Some(e), Some(_), true) => match (e.cut.start_ms, e.cut.end_ms) {

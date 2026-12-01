@@ -142,8 +142,10 @@ impl Cut {
         if !self.remove {
             return vec![(a, b)];
         }
-        if self.start_ms.is_none() || self.end_ms.is_none() || b <= a {
-            // Ohne beide Marken wird nichts ausgeschnitten
+        // Ohne beide Marken wird nichts ausgeschnitten. Ebenso, wenn beide noch am Rand
+        // stehen (vorbelegt beim Hinzufügen): Erst ein Verschieben markiert ein Stück.
+        let untouched = a == 0 && b >= total;
+        if self.start_ms.is_none() || self.end_ms.is_none() || b <= a || untouched {
             return vec![(0, total)];
         }
         [(0, a), (b, total)].into_iter().filter(|(x, y)| y > x && y - x > CUT_EDGE_MS).collect()
