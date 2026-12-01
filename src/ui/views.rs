@@ -1552,8 +1552,8 @@ impl App {
             } else {
                 let (a, b) = cut.effective(total);
                 trf!(
-                    "Es entfallen {}. Was davor und danach liegt, läuft nahtlos als ein Titel weiter.",
-                    "{} is removed. What lies before and after plays on seamlessly as one title.",
+                    "Es entfallen {}. Was davor und danach liegt, läuft nahtlos als ein Titel weiter – anzusehen unter „Alle Schnitte“.",
+                    "{} is removed. What lies before and after plays on seamlessly as one title – watch it under “All cuts”.",
                     fmt_time(b.min(total).saturating_sub(a))
                 )
             };

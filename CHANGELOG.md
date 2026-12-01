@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.071 · 2026-12-01 19:54
+
+- Schnitt „Ausschneiden“: In „Nur Schnitt“ sprang die Vorschau über das markierte Stück hinweg. Nach dem Setzen des Anfangs landete sie dadurch sofort am Titelende, und das Ende ließ sich nicht mehr setzen. „Nur Schnitt“ zeigt beim Ausschneiden jetzt den ganzen Titel mit dem abgedunkelten Stück, beide Marken sind frei setzbar. Das zusammengeführte Ergebnis (vorderer und hinterer Teil nahtlos hintereinander) zeigt „Alle Schnitte“.
+
 ## 1.0.070 · 2026-12-01 18:27
 
 - Schnitt „Ausschneiden“: Beim Umschalten eines frisch hinzugefügten Eintrags wurde alles ausgeschnitten (0,0 MB), weil Anfang und Ende schon am Titelanfang und -ende vorbelegt sind. Stehen beide Marken noch am Rand, wird jetzt nichts ausgeschnitten; erst wenn eine Marke versetzt wird, entfällt das Stück dazwischen. Zeitleiste und Hinweistext richten sich danach.

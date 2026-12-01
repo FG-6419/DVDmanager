@@ -52,8 +52,6 @@ pub struct PreviewState {
     window: Option<(f64, f64, bool)>,
     /// Schnittmodus „Ausschneiden“: Die Marken begrenzen das entfernte Stück
     cut_remove: bool,
-    /// Schnittansicht beim Ausschneiden: dieses Stück (Anfang, Ende, bildgenau) überspringen
-    skip: Option<(f64, f64, bool)>,
     /// Tonausgabe (gemeinsam für alle Vorschauen)
     pub audio: Option<AudioBus>,
     /// Nächstes Bild, das auf seinen Zeitpunkt wartet
@@ -351,19 +349,6 @@ impl PreviewState {
                 self.seek_time(a, exact);
             }
         }
-    }
-
-    /// Beim Ausschneiden in der Schnittansicht: Liegt das Bild im entfernten Stück, über
-    /// das Stück hinwegspringen (vorwärts an sein Ende, rückwärts davor). true: gesprungen.
-    fn skip_removed(&mut self, f: &PreviewFrame) -> bool {
-        let Some((a, b, exact)) = self.skip else { return false };
-        let half = f.frame_ms / 2.0;
-        if f.time_ms + half < a || f.time_ms + half >= b {
-            return false;
-        }
-        let to = if self.scrub < 0 { (a - self.frame_len()).max(0.0) } else { b };
-        self.seek_time(to, exact);
-        true
     }
 
     /// Prüft ein neues Bild gegen die Schnittansicht: (zeigen, vor dem Bereich).
@@ -1582,9 +1567,6 @@ impl App {
                     }
                     Some(f) if f.time_ms <= c + 8.0 => {
                         let f = st.pending.take().unwrap();
-                        if st.skip_removed(&f) {
-                            break;
-                        }
                         let (show, before) = st.in_window(&f);
                         if show {
                             st.upload(ctx, f);
@@ -1627,7 +1609,7 @@ impl App {
                 }
                 st.want_frame = false;
             }
-            if let Some(f) = got.filter(|f| !st.skip_removed(f)) {
+            if let Some(f) = got {
                 let (show, before) = st.in_window(&f);
                 if show {
                     let dur = f.duration;
@@ -1694,14 +1676,8 @@ impl App {
         };
         // Abdunkeln nur, wenn wirklich ein Stück markiert ist (nicht bei vorbelegten Randmarken)
         self.preview.cut_remove = removing.is_some() && cut_len.is_some();
-        // Schnittansicht beim Ausschneiden: ganzer Titel, das entfernte Stück wird übersprungen
-        self.preview.skip = match (removing, cut_len, self.preview.cut_view && !self.preview.program) {
-            (Some(e), Some(_), true) => match (e.cut.start_ms, e.cut.end_ms) {
-                (Some(a), Some(b)) if b > a => Some((a as f64, (b as f64).min(self.preview.total_ms as f64), e.cut.exact)),
-                _ => None,
-            },
-            _ => None,
-        };
+        // „Nur Schnitt“ beim Ausschneiden: ganzer Titel, damit beide Marken frei setzbar
+        // bleiben; das Ergebnis (vorderer + hinterer Teil) zeigt „Alle Schnitte“.
         let window = if self.preview.program {
             self.preview.prog.get(self.preview.prog_cur).map(|c| (c.1, c.2.min(self.preview.total_ms as f64), c.3))
         } else {
