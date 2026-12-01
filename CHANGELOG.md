@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.065 · 2026-12-01 10:47
+
+- Kapitelmarken: Die zuletzt gesetzte Marke ist in der Liste hervorgehoben (Rahmen und farbige Zeit), und die Liste rollt zu ihr. Das gilt für „Marke hier“, „Neu: Marke hier“ und für eine Marke, die mit den Pfeilen oder „Auf die Stelle der Vorschau setzen“ verschoben wurde; nach dem Einsortieren bleibt sie markiert. Fällt die neue Marke auf eine schon vorhandene (weniger als eine Sekunde Abstand), wird diese markiert. „Verteilen“ hebt die Markierung auf.
+
 ## 1.0.064 · 2026-11-29 18:10
 
 - Tonversatz: Unter den Tonspuren eines Titels bzw. Eintrags steht jetzt „Versatz“ mit Zahlenfeld (ms, eintippen oder ziehen), Schieber von −1000 bis +1000 ms und Knopf zum Zurücksetzen. Positiv: Ton kommt später als das Bild, negativ: früher. Gilt für alle Tonspuren des Titels und wird im Projekt gespeichert.

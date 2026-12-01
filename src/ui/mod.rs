@@ -361,6 +361,9 @@ pub struct App {
     project_lock: Option<(PathBuf, Option<std::fs::File>)>,
     /// Kurze Meldung in der Kopfzeile (Text, seit)
     notice: Option<(String, Instant)>,
+    /// Zuletzt gesetzte oder verschobene Kapitelmarke (Eintrag, Zeit), in der Liste
+    /// hervorgehoben; `bool`: noch in den sichtbaren Bereich rollen
+    last_mark: Option<(usize, u64, bool)>,
     /// Stapelverarbeitung
     queue: Queue,
     queue_open: bool,
@@ -554,6 +557,7 @@ impl App {
             project_path: None,
             project_lock: None,
             notice: None,
+            last_mark: None,
             queue: Queue::default(),
             queue_open: false,
             scene_dlg: None,
@@ -1756,6 +1760,8 @@ impl App {
                     e.cut.end_ms = Some(total * 7 / 8);
                     e.chapter_marks = Some(vec![total / 5, total * 2 / 5, total * 3 / 5, total * 9 / 10]);
                     self.plan.reauthor.push(e);
+                    // Zweite Marke gilt als gerade gesetzt (Hervorhebung)
+                    self.last_mark = Some((0, total * 2 / 5, true));
                 }
                 self.sel = Selection::Entry(0);
                 self.preview.dirty = true;

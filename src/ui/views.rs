@@ -1715,6 +1715,7 @@ impl App {
                 {
                     let mut m: Vec<u64> = now.into_iter().collect();
                     ReauthorEntry::normalize_marks(&mut m);
+                    self.last_mark = m.first().map(|t| (i, *t, true));
                     self.plan.reauthor[i].chapter_marks = Some(m);
                 }
             });
@@ -1726,8 +1727,17 @@ impl App {
         let mut marks = marks;
         let mut changed = false;
         let mut seek = None;
-        let row = |ui: &mut Ui, n: usize, at: u64, outside: bool| {
-            let color = if outside { p.faint } else { p.text };
+        // Zuletzt gesetzte Marke dieses Eintrags hervorheben (die nächstliegende, falls
+        // sie beim Einsortieren auf eine schon vorhandene gefallen ist)
+        let highlight = match self.last_mark {
+            Some((e, t, _)) if e == i => marks.iter().copied().filter(|m| inside(*m)).min_by_key(|m| m.abs_diff(t)).filter(|m| m.abs_diff(t) < MIN_CHAPTER_GAP_MS),
+            _ => None,
+        };
+        let mut scroll_to = self.last_mark.is_some_and(|(e, _, s)| e == i && s);
+        // Wohin die bearbeitete Marke gewandert ist (für die Hervorhebung)
+        let mut touched: Option<u64> = None;
+        let row = |ui: &mut Ui, n: usize, at: u64, outside: bool, hl: bool| {
+            let color = if outside { p.faint } else if hl { p.accent } else { p.text };
             ui.add_sized([20.0, 22.0], egui::Label::new(RichText::new(format!("{n}.")).color(p.muted)));
             let r = ui.add_sized([78.0, 22.0], egui::Label::new(RichText::new(fmt_time_precise(at)).family(semibold()).color(color)));
             if outside {
@@ -1748,7 +1758,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                row(ui, 1, cut_a, false);
+                row(ui, 1, cut_a, false, false);
                 ui.label(RichText::new(tr!("Anfang", "Start")).size(12.5).color(p.muted));
             });
             let mut remove = None;
@@ -1761,9 +1771,16 @@ impl App {
                     continue;
                 }
                 shown += 1;
-                ui.horizontal(|ui| {
+                let hl = highlight == Some(*m);
+                // Hervorgehobene Zeile: farbiger Hintergrund und Rand, Rest unverändert
+                let frame = if hl {
+                    egui::Frame::new().fill(p.accent_soft).stroke(Stroke::new(1.0, p.accent)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(4, 0)).outer_margin(Margin::symmetric(-4, 1))
+                } else {
+                    egui::Frame::new()
+                };
+                let r = frame.show(ui, |ui| ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    row(ui, shown, *m, false);
+                    row(ui, shown, *m, false, hl);
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if mini(ui, ic::ARROW_LINE_RIGHT, tr!("In der Vorschau zu dieser Marke springen", "Jump to this marker in the preview")) {
                         seek = Some(*m);
@@ -1781,7 +1798,15 @@ impl App {
                     if mini(ui, ic::X, tr!("Marke entfernen", "Remove marker")) {
                         remove = Some(k);
                     }
-                });
+                }));
+                if hl {
+                    let rect = r.response.rect;
+                    r.response.on_hover_text(tr!("Zuletzt gesetzte Marke", "Most recently set marker"));
+                    if scroll_to {
+                        ui.scroll_to_rect(rect, None);
+                        scroll_to = false;
+                    }
+                }
             }
             if let Some(k) = remove {
                 marks.remove(k);
@@ -1805,6 +1830,7 @@ impl App {
                 let v = (marks[k] as i64 + d).clamp(lo, hi) as u64;
                 marks[k] = v;
                 changed = true;
+                touched = Some(v);
                 // Vorschau zeigt das Bild an der neuen Stelle der Marke
                 seek = Some(v);
             }
@@ -1819,6 +1845,7 @@ impl App {
                 if let Some(t) = now {
                     marks.push(t);
                     changed = true;
+                    touched = Some(t);
                 }
             }
             if ui
@@ -1843,6 +1870,7 @@ impl App {
                 let step = u64::from(self.prefs.chapter_every_min.max(1)) * 60_000;
                 marks = (1..).map(|k| cut_a + k * step).take_while(|m| *m + MIN_CHAPTER_GAP_MS < cut_b).take(98).collect();
                 changed = true;
+                self.last_mark = None;
             }
             if !marks.is_empty() && ui.button(RichText::new(trf!("{}  Alle weg", "{}  Remove all", ic::TRASH)).size(13.0)).clicked() {
                 marks.clear();
@@ -1853,6 +1881,12 @@ impl App {
             ReauthorEntry::normalize_marks(&mut marks);
             marks.truncate(98);
             self.plan.reauthor[i].chapter_marks = Some(marks);
+        }
+        if let Some(t) = touched {
+            self.last_mark = Some((i, t, true));
+        } else if let Some(m) = self.last_mark.as_mut().filter(|m| m.0 == i) {
+            // Einmal in Sicht gerollt; danach rollt die Liste wieder frei
+            m.2 = scroll_to;
         }
         let count = self.plan.reauthor[i].chapter_count(disc);
         ui.label(
