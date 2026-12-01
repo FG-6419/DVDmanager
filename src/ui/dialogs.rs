@@ -220,6 +220,7 @@ impl App {
         self.dialog_settings(ctx);
         self.dialog_about(ctx);
         self.dialog_mark_conflict(ctx);
+        self.dialog_cut_choice(ctx);
     }
 
     fn dialog_backup(&mut self, ctx: &egui::Context) {
@@ -619,6 +620,83 @@ impl App {
         }
     }
 
+    /// Rückfrage nach dem Setzen des Schnitt-Endes: Der Bereich wird ein eigener Titel
+    /// (bisheriges Verhalten) oder er wird ausgeschnitten und der Rest läuft weiter.
+    fn dialog_cut_choice(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.cut_choice else { return };
+        let p = self.pal;
+        let (mut title, mut cut_out) = (false, false);
+        modal(ctx, &p, "schnitt_wahl", 500.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::SCISSORS).size(26.0).color(p.accent));
+                ui.label(RichText::new(tr!("Was soll mit dem Bereich geschehen?", "What should happen to the range?")).family(semibold()).size(18.0));
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(trf!(
+                "Markiert ist {} bis {} ({}).",
+                "Marked: {} to {} ({}).",
+                fmt_time_precise(c.a),
+                fmt_time_precise(c.b),
+                fmt_time(c.b - c.a)
+            )));
+            ui.add_space(6.0);
+            for (head, text) in [
+                (tr!("Neuer Titel:", "New title:"), tr!("Nur dieser Bereich bleibt, der Rest des Eintrags entfällt.", "Only this range is kept; the rest of the entry is dropped.")),
+                (
+                    tr!("Ausschneiden:", "Cut out:"),
+                    tr!(
+                        "Dieser Bereich entfällt. Was davor und danach liegt, läuft als ein Titel nahtlos weiter.",
+                        "This range is removed. What lies before and after plays on seamlessly as one title."
+                    ),
+                ),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(head).family(semibold()));
+                    ui.label(RichText::new(text).color(p.muted));
+                });
+            }
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if primary_button(ui, &p, tr!("Neuer Titel", "New title"), true).clicked() {
+                    title = true;
+                }
+                if soft_button(ui, &p, &format!("{}  {}", ic::SCISSORS, tr!("Ausschneiden", "Cut out"))).clicked() {
+                    cut_out = true;
+                }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                title = true;
+            }
+        });
+        if title {
+            self.cut_choice = None;
+        } else if cut_out {
+            self.cut_choice = None;
+            use discslim::engine::plan::CutOut;
+            let len = fmt_time(c.b - c.a);
+            let text = match self.plan.cut_out(c.entry, c.total, c.outer, c.a, c.b) {
+                CutOut::Nothing => tr!(
+                    "Nicht ausgeschnitten: Vom Eintrag bliebe nichts übrig.",
+                    "Not cut out: nothing of the entry would remain."
+                )
+                .to_string(),
+                CutOut::Trimmed => trf!("{len} ausgeschnitten", "{len} cut out"),
+                CutOut::Split => {
+                    // Indizes dahinter haben sich verschoben
+                    self.marked.clear();
+                    self.last_mark = None;
+                    trf!(
+                        "{len} ausgeschnitten. Der Eintrag besteht jetzt aus zwei Teilen, die nahtlos ineinander übergehen.",
+                        "{len} cut out. The entry now consists of two parts that run on seamlessly."
+                    )
+                }
+            };
+            self.sel = super::Selection::Entry(c.entry);
+            self.preview.dirty = true;
+            self.notice = Some((text, Instant::now()));
+        }
+    }
+
     /// Rückfrage, bevor vorhandene Dateien ersetzt werden.
     fn dialog_overwrite(&mut self, ctx: &egui::Context) {
         let Some(found) = self.backup_dlg.as_ref().and_then(|d| d.overwrite.clone()) else { return };
@@ -741,10 +819,21 @@ impl App {
         let rows = vob_rows(disc, &self.plan);
         let dir = PathBuf::from(&dlg.separate_dir);
         let ext = file_ext(dlg.kind, &dlg.ext);
+        // Teile nach einem ausgeschnittenen Stück gehören in die Datei des ersten Teils.
+        let reauthor = self.plan.mode == Mode::Reauthor;
+        let joins = |k: usize| reauthor && self.plan.joins_prev(k);
+        let sel = |k: usize| dlg.vob_sel.get(k).copied().unwrap_or(false);
+        let follows_selected = |k: usize| joins(k) && sel(k - 1);
         separate_names(&dlg.names, &rows, &dlg.vob_sel, &dlg.name_rule())
             .into_iter()
+            .filter(|(i, _)| !follows_selected(*i))
             .map(|(i, name)| {
-                let only: Vec<bool> = (0..rows.len()).map(|k| k == i).collect();
+                let mut only: Vec<bool> = (0..rows.len()).map(|k| k == i).collect();
+                let mut k = i + 1;
+                while k < rows.len() && joins(k) && sel(k) {
+                    only[k] = true;
+                    k += 1;
+                }
                 let path = dir.join(format!("{name}.{ext}"));
                 let output = match dlg.kind {
                     OutputKind::Vob => Output::Vob(path),
@@ -1583,7 +1672,8 @@ fn vob_rows(disc: &Disc, plan: &Plan) -> Vec<String> {
             .enumerate()
             .filter_map(|(i, e)| {
                 let t = disc.titles.get(e.title)?;
-                Some(trf!("{}. Titel {} · Kapitel {} bis {}", "{}. Title {} · Chapters {} to {}", i + 1, t.number, e.first_chapter + 1, e.last_chapter + 1))
+                let row = trf!("{}. Titel {} · Kapitel {} bis {}", "{}. Title {} · Chapters {} to {}", i + 1, t.number, e.first_chapter + 1, e.last_chapter + 1);
+                Some(if plan.joins_prev(i) { trf!("{row} · Fortsetzung von {}", "{row} · continues {}", i) } else { row })
             })
             .collect(),
     }

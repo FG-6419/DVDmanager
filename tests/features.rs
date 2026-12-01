@@ -276,6 +276,74 @@ fn chapters_at_cuts() {
     assert_eq!(plan.title_groups(&disc).len(), 3);
 }
 
+/// Ausschneiden: Das markierte Stück entfällt, der Rest davor und danach bleibt ein Titel
+/// ohne zusätzliches Kapitel an der Schnittstelle.
+#[test]
+fn cut_out_middle_piece() {
+    let w = work("ausschneiden");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = open_analysed(&src);
+    let ti = longest_title(&disc);
+    let t = &disc.titles[ti];
+    let last = t.chapters.len() - 1;
+    let total = t.ms;
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
+    e.chapter_marks = Some(Vec::new());
+    e.fade = Fades { fade_in: FadeKind::Black, fade_out: FadeKind::White, ..Default::default() };
+    plan.reauthor.push(e);
+    // Ein Stück davor gekürzt (vorheriger Schnitt), dann die Mitte ausschneiden
+    let outer = Cut { start_ms: Some(1_000), end_ms: None, exact: false };
+    let (a, b) = (total * 2 / 5, total * 3 / 5);
+    assert_eq!(plan.cut_out(0, total, outer, a, b), CutOut::Split);
+    assert_eq!(plan.reauthor.len(), 2);
+    assert_eq!((plan.reauthor[0].cut.start_ms, plan.reauthor[0].cut.end_ms), (Some(1_000), Some(a)));
+    assert_eq!((plan.reauthor[1].cut.start_ms, plan.reauthor[1].cut.end_ms), (Some(b), None));
+    // Blenden nur am äußeren Anfang und Ende
+    assert_eq!((plan.reauthor[0].fade.fade_in, plan.reauthor[0].fade.fade_out), (FadeKind::Black, FadeKind::None));
+    assert_eq!((plan.reauthor[1].fade.fade_in, plan.reauthor[1].fade.fade_out), (FadeKind::None, FadeKind::White));
+    assert!(plan.joins_prev(1));
+    assert_eq!(plan.title_groups(&disc), vec![vec![0, 1]]);
+
+    let out = w.join("dvd");
+    let s = run_backup(open_analysed(&src), plan.clone(), Output::Folder(out.clone()));
+    let vdir = out.join("VIDEO_TS");
+    check_cells(&vdir);
+    let re = open_analysed(&vdir);
+    assert_eq!(re.titles.len(), 1, "ein Titel");
+    assert_eq!(re.titles[0].chapters.len(), 1, "kein Kapitel an der Schnittstelle");
+    let want = (a - 1_000) + (total - b);
+    assert!(re.titles[0].ms.abs_diff(want) <= 1_500, "Länge {} statt {want}", re.titles[0].ms);
+    assert!(s.check.expect("Prüfung fehlt").is_clean());
+
+    // Verschieben hebt die Verbindung auf: dann zwei Titel
+    let mut moved = plan.clone();
+    moved.reauthor.swap(0, 1);
+    assert!(!moved.joins_prev(0) && !moved.joins_prev(1));
+    assert_eq!(moved.title_groups(&disc).len(), 2);
+    // Eine Kopie des zweiten Teils dahinter hängt nicht an ihm
+    let mut dup = plan.clone();
+    let copy = dup.reauthor[1].clone();
+    dup.reauthor.push(copy);
+    assert!(!dup.joins_prev(2));
+
+    // Stück am Anfang bzw. Ende: nur kürzen; alles markiert: nichts ändern
+    let mut p = Plan::new(NO_TARGET);
+    p.mode = Mode::Reauthor;
+    p.reauthor.push(ReauthorEntry::new(ti, 0, last, ItemSettings::default()));
+    assert_eq!(p.cut_out(0, total, Cut::default(), 0, total / 3), CutOut::Trimmed);
+    assert_eq!((p.reauthor[0].cut.start_ms, p.reauthor[0].cut.end_ms), (Some(total / 3), None));
+    assert_eq!(p.cut_out(0, total, Cut::default(), total / 2, total), CutOut::Trimmed);
+    assert_eq!(p.reauthor[0].cut.end_ms, Some(total / 2));
+    assert_eq!(p.cut_out(0, total, Cut::whole(total, false), 0, total), CutOut::Nothing);
+    assert_eq!(p.reauthor.len(), 1);
+    // Ältere Projekte ohne das Feld laden weiter
+    let json = serde_json::to_string(&p.reauthor[0]).unwrap();
+    assert!(!json.contains("joined"));
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 /// Liest ein EBML-Element: (ID, Länge des Kopfes, Länge des Inhalts).
 fn ebml_el(d: &[u8], at: usize) -> (u32, usize, usize) {
     let read = |at: usize, keep_marker: bool| -> (u64, usize) {

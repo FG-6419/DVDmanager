@@ -2118,13 +2118,16 @@ impl App {
             if let (Some(disc), Some(e)) = (self.disc.clone(), self.plan.reauthor.get_mut(entry)) {
                 let total = discslim::engine::plan::entry_duration_ms(&disc, e);
                 let at = at.min(total);
+                let before = e.cut;
                 if start {
                     e.cut.start_ms = Some(at);
                     if e.cut.end() <= at {
                         e.cut.end_ms = Some(total);
                     }
+                    self.remember_cut(entry, before);
                 } else {
                     e.cut.end_ms = Some(at.max(e.cut.start() + 40));
+                    self.offer_cut_out(entry, total, before);
                 }
             }
         }

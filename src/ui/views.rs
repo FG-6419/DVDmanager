@@ -495,6 +495,8 @@ impl App {
             for i in 0..n {
                 let e = self.plan.reauthor[i].clone();
                 let Some((name, chapters, size)) = entry_info(disc, i, &e) else { continue };
+                // Teil nach einem ausgeschnittenen Stück: läuft im Titel davor weiter
+                let chapters = if self.plan.joins_prev(i) { trf!("{} Fortsetzung · {chapters}", "{} Continued · {chapters}", ic::LINK_SIMPLE) } else { chapters };
                 // Bei "Alle Schnitte" folgt die Auswahl dem laufenden Eintrag (siehe sync_preview)
                 let current = self.sel == Selection::Entry(i);
                 let selected = current || self.marked.contains(&i);
@@ -1472,11 +1474,16 @@ impl App {
         let now = self.marker_time(i);
         let total = entry_duration_ms(disc, &self.plan.reauthor[i]);
         section(ui, &p, ic::SCISSORS, tr!("SCHNITT", "CUT"));
+        // Den Schnitt vor dem Setzen merken (für „Ausschneiden“ nach dem Setzen des Endes)
+        let before = self.plan.reauthor[i].cut;
         let cut = &mut self.plan.reauthor[i].cut;
         let mut changed = false;
         let mut seek: Option<u64> = None;
-        for (label, value, empty, fallback) in
+        let mut pinned: Option<bool> = None;
+        for (n, (label, value, empty, fallback)) in
             [(tr!("Anfang", "Start"), &mut cut.start_ms, tr!("Titelanfang", "Title start"), 0), (tr!("Ende", "End"), &mut cut.end_ms, tr!("Titelende", "Title end"), total.saturating_sub(40))]
+                .into_iter()
+                .enumerate()
         {
             ui.horizontal(|ui| {
                 // Enger Abstand: Die Zeile muss auch in die schmalste Spalte passen, sonst
@@ -1500,6 +1507,7 @@ impl App {
                 if b.clicked() {
                     *value = now;
                     changed = true;
+                    pinned = Some(n == 0);
                 }
                 if value.is_some() && style::icon_button(ui, &p, ic::X, tr!("Marke entfernen", "Remove marker")).clicked() {
                     *value = None;
@@ -1510,6 +1518,11 @@ impl App {
         if let Some(t) = seek {
             self.preview.pause();
             self.preview.seek_time(t.min(total) as f64, true);
+        }
+        match pinned {
+            Some(true) => self.remember_cut(i, before),
+            Some(false) => self.offer_cut_out(i, total, before),
+            None => {}
         }
         let cut = &mut self.plan.reauthor[i].cut;
         if let (Some(a), Some(b)) = (cut.start_ms, cut.end_ms) {
@@ -1545,6 +1558,35 @@ impl App {
         if cut.exact {
             self.view_fades(ui, i);
         }
+    }
+
+    /// Merkt sich den Schnitt von Eintrag `i`, bevor sein Anfang neu gesetzt wird. Beim
+    /// Ausschneiden bleibt dann erhalten, was davor und danach schon dazugehörte.
+    pub(super) fn remember_cut(&mut self, i: usize, before: Cut) {
+        let Some(e) = self.plan.reauthor.get(i) else { return };
+        let key = (e.title, e.first_chapter, e.last_chapter);
+        // Mehrmals den Anfang setzen: der Stand vor dem ersten Mal zählt
+        if self.cut_before.is_some_and(|(k, t, _)| k == i && t == key) {
+            return;
+        }
+        self.cut_before = Some((i, key, before));
+    }
+
+    /// Nach dem Setzen des Endes: fragen, ob der Bereich als Titel bleibt oder
+    /// ausgeschnitten wird. `before` ist der Schnitt vor dem Setzen des Endes.
+    pub(super) fn offer_cut_out(&mut self, i: usize, total: u64, before: Cut) {
+        let Some(e) = self.plan.reauthor.get(i) else { return };
+        let (Some(a), Some(b)) = (e.cut.start_ms, e.cut.end_ms) else { return };
+        if b <= a {
+            return;
+        }
+        let key = (e.title, e.first_chapter, e.last_chapter);
+        let outer = match self.cut_before.take() {
+            Some((k, t, c)) if k == i && t == key => Cut { end_ms: before.end_ms, ..c },
+            // Anfang nicht in dieser Sitzung gesetzt: davor gilt der Titelanfang
+            _ => Cut { start_ms: None, end_ms: before.end_ms, exact: e.cut.exact },
+        };
+        self.cut_choice = Some(super::CutChoice { entry: i, outer, a, b, total });
     }
 
     /// Blenden am Anfang und Ende eines Eintrags: keine, aus/nach Schwarz oder Weiß.

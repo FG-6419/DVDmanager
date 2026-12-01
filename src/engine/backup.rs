@@ -660,6 +660,7 @@ fn author_entry(
 
     for (k, (entry, decision)) in entries.iter().zip(&decisions).enumerate() {
         let entry_no = group[k] + 1;
+        let seamless = k > 0 && !plan.chapters_at_cuts && plan.joins_prev(group[k]);
         let label = trf!("Titel {} von {}", "Title {} of {}", entry_no, plan.reauthor.len());
         let _ = ctx.tx.send(BackupMsg::Stage(label.clone()));
         let t = disc.titles.get(entry.title).ok_or(tr!("Titel nicht gefunden", "Title not found"))?;
@@ -712,7 +713,8 @@ fn author_entry(
                 }
                 cell_new += 1;
                 // Jeder Eintrag beginnt ein Kapitel, danach eigene Marken oder die der DVD.
-                let new_program = entry_start
+                // Ausnahme: Fortsetzung nach einem ausgeschnittenen Stück (ohne „An Schnitten“).
+                let new_program = (entry_start && !seamless)
                     || match &marks {
                         Some(_) => mark_hit,
                         None => t.chapters.iter().any(|c| c.first_cell_idx == item.title_cell),

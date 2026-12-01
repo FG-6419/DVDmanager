@@ -88,6 +88,20 @@ pub struct MarkConflict {
     pub moved_from: Option<u64>,
 }
 
+/// Rückfrage nach dem Setzen des Schnitt-Endes: Bereich als Titel behalten oder ausschneiden.
+#[derive(Clone, Copy, Debug)]
+pub struct CutChoice {
+    /// Eintrag in der Liste „Neue DVD“
+    pub entry: usize,
+    /// Schnitt vor dem Setzen der Marken; was davon außerhalb von `a..b` liegt, bleibt
+    /// beim Ausschneiden erhalten.
+    pub outer: discslim::engine::plan::Cut,
+    pub a: u64,
+    pub b: u64,
+    /// Länge des Eintrags
+    pub total: u64,
+}
+
 pub struct BackupDialog {
     pub kind: OutputKind,
     pub folder: String,
@@ -379,6 +393,11 @@ pub struct App {
     last_mark: Option<(usize, u64, bool)>,
     /// Neue oder verschobene Kapitelmarke zu nah an einer vorhandenen: Rückfrage offen
     mark_conflict: Option<MarkConflict>,
+    /// Schnitt eines Eintrags vor dem Setzen des Anfangs (Eintrag, Titel, Kapitel, Schnitt),
+    /// damit beim Ausschneiden der Rest davor und danach erhalten bleibt
+    cut_before: Option<(usize, (usize, usize, usize), discslim::engine::plan::Cut)>,
+    /// Schnitt-Ende gesetzt: Rückfrage „neuer Titel“ oder „ausschneiden“ offen
+    cut_choice: Option<CutChoice>,
     /// Stapelverarbeitung
     queue: Queue,
     queue_open: bool,
@@ -574,6 +593,8 @@ impl App {
             notice: None,
             last_mark: None,
             mark_conflict: None,
+            cut_before: None,
+            cut_choice: None,
             queue: Queue::default(),
             queue_open: false,
             scene_dlg: None,
@@ -1792,6 +1813,27 @@ impl App {
                     self.mark_conflict = Some(MarkConflict { entry: 0, new_at: total * 2 / 5 + 400, existing: total * 2 / 5, moved_from: None });
                 }
                 self.dev_state = Some("markconflict".into());
+            }
+            ("cutchoice", 5) | ("cutout", 5) => {
+                // Wie „chapters“; Ende gesetzt, Rückfrage offen bzw. Mitte ausgeschnitten
+                let me = self.dev_state.clone();
+                self.dev_state = Some("chapters".into());
+                self.apply_dev_state(ctx);
+                if let Some(d) = self.disc.clone() {
+                    let total = discslim::engine::plan::entry_duration_ms(&d, &self.plan.reauthor[0]);
+                    let outer = discslim::engine::plan::Cut::default();
+                    let (a, b) = (total * 2 / 5, total * 3 / 5);
+                    if me.as_deref() == Some("cutchoice") {
+                        self.plan.reauthor[0].cut = discslim::engine::plan::Cut { start_ms: Some(a), end_ms: Some(b), exact: false };
+                        self.cut_choice = Some(CutChoice { entry: 0, outer, a, b, total });
+                    } else {
+                        self.plan.cut_out(0, total, outer, a, b);
+                        self.sel = Selection::Entry(1);
+                        self.last_mark = None;
+                    }
+                    self.preview.dirty = true;
+                }
+                self.dev_state = me;
             }
             ("queue", 5) => {
                 use discslim::engine::batch::{AutoSettings, BatchItem, PlanSource, Status};

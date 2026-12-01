@@ -2,6 +2,15 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.068 · 2026-12-01 16:04
+
+- Schnitt: Nach dem Setzen des Endes fragt das Programm, was mit dem markierten Bereich geschehen soll (über die Stecknadel neben „Ende“ und über das Kontextmenü der Zeitleiste).
+  - „Neuer Titel“ (Standard, auch mit Esc): Nur der Bereich bleibt, wie bisher.
+  - „Ausschneiden“: Der Bereich entfällt. Liegt davor und danach noch etwas, wird der Eintrag in zwei Teile geteilt. Sie laufen auf der DVD und in Dateien als ein Titel nahtlos durch, ohne zusätzliches Kapitel an der Schnittstelle (außer mit „An Schnitten Kapitelmarken einfügen“). Liegt der Bereich am Anfang oder Ende, wird der Eintrag nur gekürzt.
+  - Was vor dem Setzen des Anfangs schon weggeschnitten war, bleibt weggeschnitten. Blenden bleiben am äußeren Anfang und Ende.
+  - Der zweite Teil steht in der Liste als „Fortsetzung“. Verschieben oder Kopieren hebt die Verbindung auf; dann ist er wieder ein eigener Titel.
+  - Export als Einzeldateien: Beide Teile kommen in eine Datei.
+
 ## 1.0.067 · 2026-12-01 11:20
 
 - MKV öffnen: Neben VOB- und MPEG-Dateien lassen sich jetzt MKV-Dateien mit MPEG-2-Bild öffnen (Dateiauswahl, Ziehen, „Öffnen mit“, auch mehrere zusammen), z. B. die vom DVDmanager selbst erzeugten oder von MakeMKV. Sie werden wie VOB/MPEG ohne Neukodierung umgepackt; danach gehen Vorschau, Schnitt, Szenen und alle Ausgaben wie bei einer DVD.

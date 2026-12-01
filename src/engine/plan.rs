@@ -171,6 +171,25 @@ pub struct ReauthorEntry {
     /// Eigener Name, z. B. für die Datei beim Export als Einzeldateien
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Zweiter Teil nach dem Ausschneiden eines Stücks: läuft nahtlos im selben Titel
+    /// weiter wie der vorige Eintrag (siehe [`Plan::joins_prev`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub joined: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Ergebnis von [`Plan::cut_out`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutOut {
+    /// Es bliebe nichts übrig; der Eintrag ist unverändert.
+    Nothing,
+    /// Das Stück lag am Anfang oder Ende; der Eintrag ist nur gekürzt.
+    Trimmed,
+    /// Der Eintrag ist in zwei Teile geteilt, die nahtlos ineinander übergehen.
+    Split,
 }
 
 /// Art einer Blende.
@@ -260,7 +279,7 @@ pub const MIN_CHAPTER_GAP_MS: u64 = 1_000;
 
 impl ReauthorEntry {
     pub fn new(title: usize, first_chapter: usize, last_chapter: usize, settings: ItemSettings) -> Self {
-        Self { title, first_chapter, last_chapter, settings, cut: Cut::default(), chapter_marks: None, fade: Fades::default(), name: None }
+        Self { title, first_chapter, last_chapter, settings, cut: Cut::default(), chapter_marks: None, fade: Fades::default(), name: None, joined: false }
     }
 
     /// Wirksame Blenden: nur bei bildgenauem Schnitt. Ohne ihn wird an Bildgruppen
@@ -495,6 +514,56 @@ impl Plan {
         }
     }
 
+    /// Läuft Eintrag `i` nahtlos als Fortsetzung des vorigen weiter? Nur solange er
+    /// direkt hinter dem Teil steht, aus dem er beim Ausschneiden entstanden ist (gleicher
+    /// Bereich der DVD, dahinter). Verschieben, Kopieren oder Löschen heben das von selbst auf.
+    pub fn joins_prev(&self, i: usize) -> bool {
+        let (Some(e), Some(p)) = (self.reauthor.get(i), i.checked_sub(1).and_then(|k| self.reauthor.get(k))) else { return false };
+        e.joined
+            && p.title == e.title
+            && p.first_chapter == e.first_chapter
+            && p.last_chapter == e.last_chapter
+            && p.cut.end_ms.is_some_and(|end| end <= e.cut.start())
+    }
+
+    /// Schneidet aus Eintrag `i` das Stück `a..b` heraus (Zeitachse des Eintrags, Länge
+    /// `total`). `outer` ist der Schnitt vor dem Setzen der Marken: Was davon vor `a` und
+    /// nach `b` liegt, bleibt erhalten. Liegt Rest auf beiden Seiten, entstehen zwei
+    /// Einträge, die als ein Titel nahtlos ineinander übergehen.
+    pub fn cut_out(&mut self, i: usize, total: u64, outer: Cut, a: u64, b: u64) -> CutOut {
+        let Some(e) = self.reauthor.get_mut(i) else { return CutOut::Nothing };
+        let exact = e.cut.exact;
+        let (s0, e0) = outer.effective(total);
+        let e0 = e0.min(total);
+        let left = a > s0 + CUT_EDGE_MS;
+        let right = b + CUT_EDGE_MS < e0;
+        match (left, right) {
+            (false, false) => {
+                e.cut = Cut { exact, ..outer };
+                CutOut::Nothing
+            }
+            (true, false) => {
+                e.cut = Cut { start_ms: outer.start_ms, end_ms: Some(a), exact };
+                CutOut::Trimmed
+            }
+            (false, true) => {
+                e.cut = Cut { start_ms: Some(b), end_ms: outer.end_ms, exact };
+                CutOut::Trimmed
+            }
+            (true, true) => {
+                let mut second = e.clone();
+                e.cut = Cut { start_ms: outer.start_ms, end_ms: Some(a), exact };
+                e.fade.fade_out = FadeKind::None;
+                second.cut = Cut { start_ms: Some(b), end_ms: outer.end_ms, exact };
+                second.fade.fade_in = FadeKind::None;
+                second.name = None;
+                second.joined = true;
+                self.reauthor.insert(i + 1, second);
+                CutOut::Split
+            }
+        }
+    }
+
     /// Welche Einträge zusammen einen Titel der neuen DVD bilden (Indizes in `reauthor`).
     /// Ohne `chapters_at_cuts` ist jeder Eintrag ein eigener Titel. Mit der Option werden
     /// aufeinanderfolgende Einträge zusammengefasst, solange Bild, Ton und Untertitel
@@ -509,7 +578,7 @@ impl Plan {
         };
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (i, e) in self.reauthor.iter().enumerate() {
-            let join = self.chapters_at_cuts
+            let join = (self.chapters_at_cuts || self.joins_prev(i))
                 && groups.last().and_then(|g| g.last()).is_some_and(|&p| {
                     let a = attrs(&self.reauthor[p]);
                     a.is_some() && a == attrs(e)
@@ -541,6 +610,7 @@ impl Plan {
                     chapter_marks: None,
                     fade: Fades::default(),
                     name: None,
+                    joined: false,
                 })
                 .collect(),
             Mode::Reauthor => self
