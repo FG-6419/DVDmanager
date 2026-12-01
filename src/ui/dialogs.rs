@@ -18,6 +18,7 @@ use discslim::engine::plan::{fmt_size, Mode, Plan};
 use discslim::engine::project::Fingerprint;
 
 use super::style::{self, primary_button, segmented, semibold, soft_button};
+use super::views::fmt_time_precise;
 use super::{App, BackupDialog, ExtStyle, Job, JobResult, OutputKind};
 
 /// Modales Fenster mit abgedunkeltem Hintergrund.
@@ -218,6 +219,7 @@ impl App {
         self.dialog_result(ctx);
         self.dialog_settings(ctx);
         self.dialog_about(ctx);
+        self.dialog_mark_conflict(ctx);
     }
 
     fn dialog_backup(&mut self, ctx: &egui::Context) {
@@ -563,6 +565,58 @@ impl App {
             }
         }
         self.dialog_overwrite(ctx);
+    }
+
+    /// Rückfrage, wenn eine neue oder verschobene Kapitelmarke weniger als eine Sekunde
+    /// neben einer vorhandenen landen würde: vorhandene ersetzen oder belassen.
+    fn dialog_mark_conflict(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.mark_conflict else { return };
+        let p = self.pal;
+        let (mut replace, mut keep) = (false, false);
+        let gap = discslim::i18n::decimal(format!("{:.1} s", c.new_at.abs_diff(c.existing) as f64 / 1000.0));
+        modal(ctx, &p, "marke_nah", 480.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::BOOKMARK_SIMPLE).size(26.0).color(p.warn));
+                ui.label(RichText::new(tr!("Marke zu nah an einer vorhandenen", "Marker too close to an existing one")).family(semibold()).size(18.0));
+            });
+            ui.add_space(4.0);
+            let what = if c.moved_from.is_some() {
+                tr!("Die verschobene Marke", "The moved marker")
+            } else {
+                tr!("Die neue Marke", "The new marker")
+            };
+            ui.label(RichText::new(trf!(
+                "{what} bei {} liegt nur {gap} neben der vorhandenen Marke bei {}. Kapitelmarken brauchen mindestens eine Sekunde Abstand.",
+                "{what} at {} is only {gap} from the existing marker at {}. Chapter markers need at least one second between them.",
+                fmt_time_precise(c.new_at),
+                fmt_time_precise(c.existing)
+            )));
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if primary_button(ui, &p, tr!("Vorhandene ersetzen", "Replace existing"), true).clicked() {
+                    replace = true;
+                }
+                if soft_button(ui, &p, tr!("Vorhandene belassen", "Keep existing")).clicked() {
+                    keep = true;
+                }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                keep = true;
+            }
+        });
+        if replace {
+            if let Some(e) = self.plan.reauthor.get_mut(c.entry) {
+                let mut marks = e.chapter_marks.clone().unwrap_or_default();
+                discslim::engine::plan::ReauthorEntry::replace_mark(&mut marks, c.existing, c.moved_from, c.new_at);
+                e.chapter_marks = Some(marks);
+            }
+            self.last_mark = Some((c.entry, c.new_at, true));
+            self.mark_conflict = None;
+        } else if keep {
+            // Nichts ändern; die vorhandene Marke markieren, damit man sie findet
+            self.last_mark = Some((c.entry, c.existing, true));
+            self.mark_conflict = None;
+        }
     }
 
     /// Rückfrage, bevor vorhandene Dateien ersetzt werden.

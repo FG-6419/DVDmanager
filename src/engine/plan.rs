@@ -299,6 +299,19 @@ impl ReauthorEntry {
         *marks = out;
     }
 
+    /// Ersetzt die Marke `existing` durch eine an `new_at`. Beim Verschieben entfällt
+    /// außerdem die bisherige Stelle `moved_from` der verschobenen Marke.
+    pub fn replace_mark(marks: &mut Vec<u64>, existing: u64, moved_from: Option<u64>, new_at: u64) {
+        for old in std::iter::once(existing).chain(moved_from) {
+            if let Some(k) = marks.iter().position(|m| *m == old) {
+                marks.remove(k);
+            }
+        }
+        marks.push(new_at);
+        Self::normalize_marks(marks);
+        marks.truncate(98);
+    }
+
     /// Eigene Kapitelmarken auf der Zeitachse der Ausgabe (nach dem Schnitt).
     /// Marken außerhalb des geschnittenen Bereichs entfallen.
     pub fn output_marks(&self, disc: &Disc) -> Option<Vec<u64>> {
@@ -869,6 +882,18 @@ mod fade_tests {
         assert_eq!(f.at_inside(9_500.0, 1_000.0, 9_000.0), None);
         // Im Schnitt wie gehabt
         assert_eq!(f.at_inside(2_000.0, 1_000.0, 9_000.0), f.at(2_000.0, 1_000.0, 9_000.0));
+    }
+
+    #[test]
+    fn replace_close_marker() {
+        // Neue Marke 0,4 s neben der vorhandenen bei 20 s: diese wird ersetzt
+        let mut m = vec![10_000, 20_000, 30_000];
+        ReauthorEntry::replace_mark(&mut m, 20_000, None, 20_400);
+        assert_eq!(m, vec![10_000, 20_400, 30_000]);
+        // Marke von 30 s auf 20,5 s verschoben: alte Stelle und vorhandene entfallen
+        let mut m = vec![10_000, 20_000, 30_000];
+        ReauthorEntry::replace_mark(&mut m, 20_000, Some(30_000), 20_500);
+        assert_eq!(m, vec![10_000, 20_500]);
     }
 
     #[test]

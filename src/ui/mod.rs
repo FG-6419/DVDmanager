@@ -75,6 +75,19 @@ pub enum OutputKind {
     Mkv,
 }
 
+/// Kapitelmarke, die zu nah an einer vorhandenen landen würde.
+#[derive(Clone, Copy, Debug)]
+pub struct MarkConflict {
+    /// Eintrag in der Liste „Neue DVD“
+    pub entry: usize,
+    /// Gewünschte Stelle der neuen bzw. verschobenen Marke
+    pub new_at: u64,
+    /// Vorhandene Marke in weniger als einer Sekunde Abstand
+    pub existing: u64,
+    /// Beim Verschieben: bisherige Stelle der verschobenen Marke
+    pub moved_from: Option<u64>,
+}
+
 pub struct BackupDialog {
     pub kind: OutputKind,
     pub folder: String,
@@ -364,6 +377,8 @@ pub struct App {
     /// Zuletzt gesetzte oder verschobene Kapitelmarke (Eintrag, Zeit), in der Liste
     /// hervorgehoben; `bool`: noch in den sichtbaren Bereich rollen
     last_mark: Option<(usize, u64, bool)>,
+    /// Neue oder verschobene Kapitelmarke zu nah an einer vorhandenen: Rückfrage offen
+    mark_conflict: Option<MarkConflict>,
     /// Stapelverarbeitung
     queue: Queue,
     queue_open: bool,
@@ -558,6 +573,7 @@ impl App {
             project_lock: None,
             notice: None,
             last_mark: None,
+            mark_conflict: None,
             queue: Queue::default(),
             queue_open: false,
             scene_dlg: None,
@@ -1765,6 +1781,17 @@ impl App {
                 }
                 self.sel = Selection::Entry(0);
                 self.preview.dirty = true;
+            }
+            ("markconflict", 5) => {
+                // Wie „chapters“, dazu die Rückfrage: neue Marke 0,4 s neben der zweiten
+                self.dev_state = Some("chapters".into());
+                self.apply_dev_state(ctx);
+                if let Some(d) = self.disc.clone() {
+                    let e = &self.plan.reauthor[0];
+                    let total = discslim::engine::plan::entry_duration_ms(&d, e);
+                    self.mark_conflict = Some(MarkConflict { entry: 0, new_at: total * 2 / 5 + 400, existing: total * 2 / 5, moved_from: None });
+                }
+                self.dev_state = Some("markconflict".into());
             }
             ("queue", 5) => {
                 use discslim::engine::batch::{AutoSettings, BatchItem, PlanSource, Status};

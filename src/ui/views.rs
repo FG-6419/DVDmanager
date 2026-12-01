@@ -1736,6 +1736,8 @@ impl App {
         let mut scroll_to = self.last_mark.is_some_and(|(e, _, s)| e == i && s);
         // Wohin die bearbeitete Marke gewandert ist (für die Hervorhebung)
         let mut touched: Option<u64> = None;
+        // Beim Verschieben: bisherige Stelle der Marke (für die Rückfrage bei zu wenig Abstand)
+        let mut moved_from: Option<u64> = None;
         let row = |ui: &mut Ui, n: usize, at: u64, outside: bool, hl: bool| {
             let color = if outside { p.faint } else if hl { p.accent } else { p.text };
             ui.add_sized([20.0, 22.0], egui::Label::new(RichText::new(format!("{n}.")).color(p.muted)));
@@ -1828,6 +1830,7 @@ impl App {
                 // Im Schnitt bleiben, sonst verschwände die Marke aus der Liste
                 let (lo, hi) = (cut_a as i64 + 1, (cut_b as i64 - 1).max(cut_a as i64 + 1));
                 let v = (marks[k] as i64 + d).clamp(lo, hi) as u64;
+                moved_from = Some(marks[k]);
                 marks[k] = v;
                 changed = true;
                 touched = Some(v);
@@ -1877,6 +1880,24 @@ impl App {
                 changed = true;
             }
         });
+        // Neue oder verschobene Marke weniger als eine Sekunde neben einer vorhandenen:
+        // nicht still verwerfen, sondern nachfragen (ersetzen oder belassen).
+        if let Some(t) = touched {
+            let mut skipped_self = false;
+            let near = marks.iter().copied().filter(|m| {
+                // Die neue bzw. verschobene Marke selbst (steht schon auf `t`) zählt nicht
+                if !skipped_self && *m == t {
+                    skipped_self = true;
+                    return false;
+                }
+                m.abs_diff(t) < MIN_CHAPTER_GAP_MS
+            });
+            if let Some(existing) = near.min_by_key(|m| m.abs_diff(t)) {
+                self.mark_conflict = Some(super::MarkConflict { entry: i, new_at: t, existing, moved_from });
+                changed = false;
+                touched = None;
+            }
+        }
         if changed {
             ReauthorEntry::normalize_marks(&mut marks);
             marks.truncate(98);

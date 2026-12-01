@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.066 · 2026-12-01 11:02
+
+- Kapitelmarken: Landet eine neue oder verschobene Marke weniger als eine Sekunde neben einer vorhandenen, fragt ein Dialog nach („Marke zu nah an einer vorhandenen“) und nennt beide Zeiten und den Abstand. „Vorhandene ersetzen“ setzt die neue Marke an Stelle der alten, „Vorhandene belassen“ (auch Esc) ändert nichts und hebt die vorhandene Marke hervor. Bisher wurde die neue Marke stillschweigend verworfen.
+
 ## 1.0.065 · 2026-12-01 10:47
 
 - Kapitelmarken: Die zuletzt gesetzte Marke ist in der Liste hervorgehoben (Rahmen und farbige Zeit), und die Liste rollt zu ihr. Das gilt für „Marke hier“, „Neu: Marke hier“ und für eine Marke, die mit den Pfeilen oder „Auf die Stelle der Vorschau setzen“ verschoben wurde; nach dem Einsortieren bleibt sie markiert. Fällt die neue Marke auf eine schon vorhandene (weniger als eine Sekunde Abstand), wird diese markiert. „Verteilen“ hebt die Markierung auf.
