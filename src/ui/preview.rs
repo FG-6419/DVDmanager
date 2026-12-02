@@ -1769,6 +1769,17 @@ impl App {
             (Some((f, a, b)), Some(now)) => f.at(now as f64, a, b),
             _ => None,
         };
+        // Beim Ausschneiden: Liegt das Bild im entfernten Stück, wird es abgedunkelt
+        let removed = match (self.preview_sel(), self.disc.as_ref(), self.preview.current_ms()) {
+            (Selection::Entry(i), Some(disc), Some(now)) if self.preview.cut_remove && !self.preview.program => {
+                self.plan.reauthor.get(i).filter(|e| e.cut.remove).is_some_and(|e| {
+                    let total = discslim::engine::plan::entry_duration_ms(disc, e);
+                    let (a, b) = e.cut.effective(total);
+                    now >= a && now < b.min(total)
+                })
+            }
+            _ => false,
+        };
 
         let st = &mut self.preview;
         if let (Some(tex), true) = (st.texture.as_ref(), st.has_frame) {
@@ -1793,6 +1804,18 @@ impl App {
                 if cover > 0 {
                     ui.painter().rect_filled(rect, CornerRadius::ZERO, c);
                 }
+            }
+            if removed {
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(150));
+                let r = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 22.0), Vec2::new(230.0, 26.0));
+                ui.painter().rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(170));
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    trf!("{}  Wird ausgeschnitten", "{}  Will be removed", ic::SCISSORS),
+                    FontId::proportional(13.5),
+                    p.warn,
+                );
             }
         } else if st.segments.is_empty() {
             // Während ein Bild lädt, bleibt die Fläche einfach schwarz (kein Hinweis, der kurz aufblitzt).

@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.072 · 2026-12-02 09:28
+
+- Schnitt „Ausschneiden“: Liegt das Bild in der großen Vorschau im Stück, das entfällt, wird es abgedunkelt und mit „Wird ausgeschnitten“ beschriftet (in „Ganzer Titel“ und „Nur Schnitt“).
+
 ## 1.0.071 · 2026-12-01 19:54
 
 - Schnitt „Ausschneiden“: In „Nur Schnitt“ sprang die Vorschau über das markierte Stück hinweg. Nach dem Setzen des Anfangs landete sie dadurch sofort am Titelende, und das Ende ließ sich nicht mehr setzen. „Nur Schnitt“ zeigt beim Ausschneiden jetzt den ganzen Titel mit dem abgedunkelten Stück, beide Marken sind frei setzbar. Das zusammengeführte Ergebnis (vorderer und hinterer Teil nahtlos hintereinander) zeigt „Alle Schnitte“.
