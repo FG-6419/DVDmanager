@@ -131,6 +131,43 @@ fn timeline_stills() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// „Ein Schlüsselbild weiter“ kommt immer voran: jeder Schritt landet am Anfang der nächsten
+/// VOBU, auch wenn deren Zeit nicht genau am Ende der vorigen beginnt (umgepackte Dateien).
+#[test]
+fn next_keyframe_steps() {
+    use discslim::engine::preview::{spawn, title_segments, PreviewCmd};
+    let w = work("schluesselbilder");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let disc = open_analysed(&src);
+    let ti = longest_title(&disc);
+    let t = &disc.titles[ti];
+    let segs = title_segments(&disc, ti, 0, t.chapters.len() - 1);
+    let vobus: usize = segs.iter().map(|s| s.vobus.len()).sum();
+    let h = spawn(disc.source.clone(), segs, 0.0, None, 0, None);
+    let next = |id: u64| loop {
+        let f = h.frames.recv_timeout(std::time::Duration::from_secs(20)).expect("kein Bild");
+        if f.seek_id == id {
+            return f;
+        }
+    };
+    h.cmd.send(PreviewCmd::SeekTime { ms: 0.0, exact: false, id: 1 }).unwrap();
+    let mut f = next(1);
+    let mut seen = vec![f.key_t0];
+    for id in 2..(vobus as u64 + 1) {
+        h.cmd.send(PreviewCmd::NextKey { after: f.key_t0, id }).unwrap();
+        f = next(id);
+        assert!(f.key_t0 > seen[seen.len() - 1], "Schritt {id}: {} nach {}", f.key_t0, seen[seen.len() - 1]);
+        assert!((f.time_ms - f.key_t0).abs() < 1.0, "nicht am Schlüsselbild: {} / {}", f.time_ms, f.key_t0);
+        seen.push(f.key_t0);
+    }
+    assert_eq!(seen.len(), vobus, "nicht jede VOBU erreicht");
+    // Am Ende bleibt es bei der letzten
+    h.cmd.send(PreviewCmd::NextKey { after: f.key_t0, id: 99_999 }).unwrap();
+    assert_eq!(next(99_999).key_t0, f.key_t0);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 #[test]
 fn timeline_audio_peaks() {
     use discslim::engine::audio::{Codec, TrackChoice};

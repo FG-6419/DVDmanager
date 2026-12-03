@@ -60,6 +60,10 @@ pub enum PreviewCmd {
     Seek(f32, u64),
     /// Springt zu einer Zeit: `exact` zeigt genau das Bild dort, sonst das Schlüsselbild davor.
     SeekTime { ms: f64, exact: bool, id: u64 },
+    /// Zum Schlüsselbild nach dem Abschnitt, der bei `after` liegt (ein Schlüsselbild weiter).
+    /// Geht nach der Adresstabelle, nicht nach der Zeit: Fehlt zwischen zwei Abschnitten ein
+    /// Bild, landete eine Zeit knapp hinter dem Ende sonst wieder im selben Abschnitt.
+    NextKey { after: f64, id: u64 },
     /// Ab dieser Zeit rückwärts abspielen (Bild für Bild, vor ms beginnend).
     Reverse { ms: f64, id: u64 },
     /// Bildqualität wie im späteren Backup vorführen
@@ -187,6 +191,21 @@ fn locate_time(source: &Source, segments: &[Segment], seg_base: &[f64], ms: f64,
             Pos { seg: i, sector: u64::from(seg.first) + (frac * (len - 1.0)) as u64, drop_before: exact.then_some(ms) }
         }
     }
+}
+
+/// Leseposition für „ein Schlüsselbild weiter“: die VOBU nach der, in der `after` liegt.
+/// Am Ende bleibt es bei der letzten.
+fn locate_next_key(source: &Source, segments: &[Segment], seg_base: &[f64], after: f64) -> Pos {
+    let Some((i, k)) = find_vobu(source, segments, seg_base, after) else {
+        return locate_time(source, segments, seg_base, after, false);
+    };
+    let next = if k + 1 < segments[i].vobus.len() {
+        Some((i, segments[i].vobus[k + 1]))
+    } else {
+        segments.get(i + 1).and_then(|s| s.vobus.first()).map(|v| (i + 1, *v))
+    };
+    let (seg, sector) = next.unwrap_or((i, segments[i].vobus[k]));
+    Pos { seg, sector: u64::from(sector), drop_before: None }
 }
 
 /// Dekodiert einzelne VOBUs nacheinander; liefert Bilder mit Zeit und Index der VOBU.
@@ -517,6 +536,10 @@ fn worker(
             PreviewCmd::SeekTime { ms, exact, id } => {
                 *seek_id = id;
                 *pos = locate_time(&source, &segments, &seg_base, ms, exact);
+            }
+            PreviewCmd::NextKey { after, id } => {
+                *seek_id = id;
+                *pos = locate_next_key(&source, &segments, &seg_base, after);
             }
             PreviewCmd::Compression(c) => {
                 *compression = c;

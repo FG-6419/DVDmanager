@@ -77,7 +77,7 @@ pub struct PreviewState {
     /// Nach dem Wechsel zum vorigen Abschnitt ab hier rückwärts weiterfahren
     prog_reverse: Option<f64>,
     /// Nur für Prüfbilder: Knopf gilt als gehalten
-    dev_hold: bool,
+    dev_hold: i8,
     /// Übergang anhören: anhalten, sobald Abschnitt k die Zeit t erreicht (spätestens bis dann)
     pub listen_until: Option<(usize, f64, Instant)>,
     /// Rundgang durch alle Schnitte: noch anzuhörende Stellen (siehe `Listen`)
@@ -255,7 +255,19 @@ impl PreviewState {
     /// Nur für Prüfbilder: so tun, als würde der Rückwärts-Knopf gehalten.
     #[cfg(debug_assertions)]
     pub fn dev_hold_reverse(&mut self) {
-        self.dev_hold = true;
+        self.dev_hold = -1;
+    }
+
+    /// Nur für Prüfbilder: so tun, als würde der Vorwärts-Knopf gehalten.
+    #[cfg(debug_assertions)]
+    pub fn dev_hold_forward(&mut self) {
+        self.dev_hold = 1;
+    }
+
+    /// Nur für Prüfbilder: an eine Stelle springen.
+    #[cfg(debug_assertions)]
+    pub fn dev_seek(&mut self, ms: f64) {
+        self.seek_time(ms, true);
     }
 
     #[cfg(debug_assertions)]
@@ -322,6 +334,19 @@ impl PreviewState {
         }
         if let Some(h) = &self.handle {
             let _ = h.cmd.send(preview::PreviewCmd::SeekTime { ms, exact, id: self.seek_id });
+        }
+    }
+
+    /// Ein Schlüsselbild weiter: zum Abschnitt nach dem gezeigten (siehe PreviewCmd::NextKey).
+    fn seek_next_key(&mut self) {
+        let (after, guess) = (self.key_t0, self.key_t1);
+        self.seek_id += 1;
+        self.want_frame = true;
+        self.next_at = None;
+        self.time_ms = Some(guess.clamp(0.0, self.total_ms as f64) as u64);
+        self.pending = None;
+        if let Some(h) = &self.handle {
+            let _ = h.cmd.send(preview::PreviewCmd::NextKey { after, id: self.seek_id });
         }
     }
 
@@ -470,7 +495,7 @@ impl PreviewState {
         // egui sieht einen Knopf nach 0,8 s Halten nicht mehr als "gedrückt" an (dann gilt es
         // nicht mehr als Klick). Deshalb: begonnen wird mit dem Druck auf den Knopf, weiter geht
         // es, solange die linke Maustaste unten bleibt.
-        let dev = self.dev_hold && dir < 0;
+        let dev = self.dev_hold == dir;
         let holding = matches!(self.hold, Some((d, _, _)) if d == dir);
         let down = enabled
             && if holding {
@@ -556,7 +581,7 @@ impl PreviewState {
         } else {
             let next = self.key_t1 + self.frame_len() / 2.0;
             if next < self.range().1 {
-                self.seek_time(next, false);
+                self.seek_next_key();
             } else {
                 // Am Ende eines Abschnitts: weiter mit dem nächsten
                 self.advance_program();
@@ -571,7 +596,8 @@ impl PreviewState {
             use std::io::Write;
             if let Ok(mut fl) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
                 let clock = self.audio.as_ref().and_then(|a| a.clock_ms());
-                let _ = writeln!(fl, "Bild {:.0} ms  Sprung {}  Tonuhr {:?}", f.time_ms, f.seek_id, clock.map(|c| c as i64));
+                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000).unwrap_or(0);
+                let _ = writeln!(fl, "Bild {:.0} ms  Sprung {}  Tonuhr {:?}  Uhr {wall}", f.time_ms, f.seek_id, clock.map(|c| c as i64));
             }
         }
         let img = egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.rgba);

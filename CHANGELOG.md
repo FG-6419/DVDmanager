@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.073 · 2026-12-03 18:40
+
+- Vorschau: „Ein Schlüsselbild weiter“ (Pfeil rechts neben Abspielen, auch gedrückt gehalten) blieb an manchen Stellen hängen, etwa bei importierten MPEG-Dateien, wenn zwischen zwei Schlüsselbild-Abschnitten ein Bild fehlt. Der Schritt sprang dann immer wieder an denselben Abschnitt zurück. Er geht jetzt nach der Adresstabelle direkt zum nächsten Abschnitt und kommt so immer voran.
+
 ## 1.0.072 · 2026-12-02 09:28
 
 - Schnitt „Ausschneiden“: Liegt das Bild in der großen Vorschau im Stück, das entfällt, wird es abgedunkelt und mit „Wird ausgeschnitten“ beschriftet (in „Ganzer Titel“ und „Nur Schnitt“).

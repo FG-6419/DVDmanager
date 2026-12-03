@@ -1163,7 +1163,11 @@ impl App {
         self.apply_dev_state(ctx);
         // Bei der Zeitleiste länger warten, bis die Standbilder da sind
         #[cfg(debug_assertions)]
-        let wait = if self.dev_state.as_deref().is_some_and(|s| s.starts_with("timeline") || s == "seekclick") { 400 } else { 120 };
+        let wait = if self.dev_state.as_deref().is_some_and(|s| s.starts_with("timeline") || s == "seekclick") {
+            400
+        } else if self.dev_state.as_deref() == Some("holdfwd") {
+            std::env::var("DISCSLIM_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500)
+        } else { 120 };
         #[cfg(not(debug_assertions))]
         let wait = 120;
         if self.frames >= wait && !self.shot_requested {
@@ -1794,6 +1798,30 @@ impl App {
                 }
                 self.dev_state = Some("markconflict".into());
             }
+            // Vorwärts-Knopf gehalten: DISCSLIM_HOLD="Titel,Anfang,Ende,Ab[,bildgenau 0/1]" (ms; Titel ab 0),
+            // DISCSLIM_CUTVIEW=1 für „Nur Schnitt“. Mit DISCSLIM_FRAMELOG die Bilder protokollieren.
+            ("holdfwd", 5) => {
+                let v: Vec<u64> = std::env::var("DISCSLIM_HOLD").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if let (Some(d), [t, a, b, _, rest @ ..]) = (self.disc.clone(), v.as_slice()) {
+                    let exact = rest.first().is_none_or(|x| *x != 0);
+                    self.plan.mode = discslim::engine::plan::Mode::Reauthor;
+                    let t = *t as usize;
+                    let last = d.titles[t].chapters.len().saturating_sub(1);
+                    let mut e = discslim::engine::plan::ReauthorEntry::new(t, 0, last, Default::default());
+                    e.cut = discslim::engine::plan::Cut { start_ms: Some(*a), end_ms: Some(*b), exact, remove: false };
+                    self.plan.reauthor.push(e);
+                    self.sel = Selection::Entry(0);
+                    self.preview.cut_view = std::env::var("DISCSLIM_CUTVIEW").as_deref() == Ok("1");
+                    self.preview.dirty = true;
+                }
+            }
+            ("holdfwd", 60) => {
+                let v: Vec<f64> = std::env::var("DISCSLIM_HOLD").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if let Some(ms) = v.get(3) {
+                    self.preview.dev_seek(*ms);
+                }
+            }
+            ("holdfwd", 120) => self.preview.dev_hold_forward(),
             ("cutremove", 5) => {
                 // Wie „chapters“, Schnittmodus „Ausschneiden“ mit Blende an der Nahtstelle
                 self.dev_state = Some("chapters".into());
