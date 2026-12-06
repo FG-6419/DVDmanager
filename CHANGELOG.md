@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.074 · 2026-12-06 12:17
+
+- Ton nur von einer Seite: „Links auf beide“ / „Rechts auf beide“ gibt es jetzt auch für MPEG-Ton (Layer II, 48 kHz, Stereo). Beim Export wird der Ton mit Decoder und Encoder von Windows bei gleicher Datenrate neu kodiert; jeder Rahmen ersetzt den alten an derselben Stelle, Bild und Ton bleiben auf den Abtastwert genau beisammen.
+- Kanal umlegen allgemein: Lag der Kopf eines Tonrahmens genau auf der Grenze zwischen zwei Paketen, blieb dieser Rahmen unverändert (bei MPEG-Ton etwa einer je halbe Sekunde, bei Dolby Digital seltener). Jetzt wird auf den Rest des Kopfes gewartet und jeder Rahmen umgelegt.
+
 ## 1.0.073 · 2026-12-03 18:40
 
 - Vorschau: „Ein Schlüsselbild weiter“ (Pfeil rechts neben Abspielen, auch gedrückt gehalten) blieb an manchen Stellen hängen, etwa bei importierten MPEG-Dateien, wenn zwischen zwei Schlüsselbild-Abschnitten ein Bild fehlt. Der Schritt sprang dann immer wieder an denselben Abschnitt zurück. Er geht jetzt nach der Adresstabelle direkt zum nächsten Abschnitt und kommt so immer voran.

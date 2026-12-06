@@ -1360,8 +1360,8 @@ impl App {
                         if a.attr.ext_name().is_empty() { String::new() } else { format!(" · {}", a.attr.ext_name()) },
                     );
                     track_row(ui, &p, on, &text, &fmt_size(stats.audio[a.phys as usize]));
-                    // Ton nur von einer Seite: einen Kanal auf beide legen (Dolby Digital, LPCM)
-                    let can_fix = a.attr.channels == 2 && matches!(a.attr.coding, 0 | 4);
+                    // Ton nur von einer Seite: einen Kanal auf beide legen (Dolby Digital, MPEG-Ton, LPCM)
+                    let can_fix = a.attr.channels == 2 && matches!(a.attr.coding, 0 | 2 | 3 | 4);
                     let fix = &mut settings.stereo[usize::from(a.phys & 7)];
                     if can_fix && (settings.audio[a.phys as usize] || fix.is_on()) {
                         ui.horizontal(|ui| {

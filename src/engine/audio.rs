@@ -907,13 +907,27 @@ mod mf {
         channels: u32,
         provides: bool,
         out_size: u32,
+        /// Abtastwerte je Rahmen (AC-3 1536, MPEG-Ton 1152)
+        frame: usize,
+        /// Eingang als 16-Bit-Ganzzahlen statt Gleitkomma
+        pcm16: bool,
     }
 
     impl MfEncoder {
-        /// Encoder für `channels` Kanäle (1, 2 oder 6) mit `kbps` kBit/s bei 48 kHz.
+        /// Dolby-Digital-Encoder für `channels` Kanäle (1, 2 oder 6) mit `kbps` kBit/s bei 48 kHz.
         pub fn new(channels: u32, kbps: u32) -> Option<Self> {
+            Self::for_codec(Codec::Ac3, channels, kbps)
+        }
+
+        /// Encoder für Dolby Digital oder MPEG-Ton (Layer II, 48 kHz).
+        pub fn for_codec(codec: Codec, channels: u32, kbps: u32) -> Option<Self> {
             unsafe {
-                let info = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Audio, guidSubtype: MFAudioFormat_Dolby_AC3 };
+                let (subtype, frame) = match codec {
+                    Codec::Ac3 => (MFAudioFormat_Dolby_AC3, 1536),
+                    Codec::Mpeg => (MFAudioFormat_MPEG, 1152),
+                    Codec::Lpcm => return None,
+                };
+                let info = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Audio, guidSubtype: subtype };
                 let mft = find_mft(MFT_CATEGORY_AUDIO_ENCODER, None, Some(&info))?;
                 let mask: u32 = match channels {
                     1 => 0x4,
@@ -923,36 +937,46 @@ mod mf {
                 };
                 let output = MFCreateMediaType().ok()?;
                 output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
-                output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Dolby_AC3).ok()?;
+                output.SetGUID(&MF_MT_SUBTYPE, &subtype).ok()?;
                 output.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32).ok()?;
                 output.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels).ok()?;
                 output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kbps * 125).ok()?;
-                let input = MFCreateMediaType().ok()?;
-                input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
-                input.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 4).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE as u32 * channels * 4).ok()?;
-                input.SetUINT32(&MF_MT_AUDIO_CHANNEL_MASK, mask).ok()?;
-                input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).ok()?;
-                if mft.SetOutputType(0, &output, 0).is_err() || mft.SetInputType(0, &input, 0).is_err() {
-                    mft.SetInputType(0, &input, 0).ok()?;
-                    mft.SetOutputType(0, &output, 0).ok()?;
+                // Erst Gleitkomma versuchen, sonst 16 Bit
+                for pcm16 in [false, true] {
+                    let width = if pcm16 { 2 } else { 4 };
+                    let input = MFCreateMediaType().ok()?;
+                    input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
+                    input.SetGUID(&MF_MT_SUBTYPE, if pcm16 { &MFAudioFormat_PCM } else { &MFAudioFormat_Float }).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, width * 8).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * width).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE as u32 * channels * width).ok()?;
+                    input.SetUINT32(&MF_MT_AUDIO_CHANNEL_MASK, mask).ok()?;
+                    input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).ok()?;
+                    let ok = (mft.SetOutputType(0, &output, 0).is_ok() && mft.SetInputType(0, &input, 0).is_ok())
+                        || (mft.SetInputType(0, &input, 0).is_ok() && mft.SetOutputType(0, &output, 0).is_ok());
+                    if !ok {
+                        continue;
+                    }
+                    let info = mft.GetOutputStreamInfo(0).ok()?;
+                    let provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+                    let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+                    return Some(Self { mft, channels, provides, out_size: info.cbSize.max(8192), frame, pcm16 });
                 }
-                let info = mft.GetOutputStreamInfo(0).ok()?;
-                let provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
-                let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-                Some(Self { mft, channels, provides, out_size: info.cbSize.max(8192) })
+                None
             }
         }
 
         /// Abtastwerte (verschachtelt) hinein, fertiger Datenstrom hinten an `out`.
         pub fn encode(&mut self, pcm: &[f32], out: &mut Vec<u8>) {
-            let step = 1536 * self.channels as usize;
+            let step = self.frame * self.channels as usize;
             for chunk in pcm.chunks(step) {
-                let bytes: Vec<u8> = chunk.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let bytes: Vec<u8> = if self.pcm16 {
+                    chunk.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()).collect()
+                } else {
+                    chunk.iter().flat_map(|v| v.to_le_bytes()).collect()
+                };
                 unsafe {
                     let Some(sample) = input_sample(&bytes, None) else { return };
                     let mut got = Vec::new();

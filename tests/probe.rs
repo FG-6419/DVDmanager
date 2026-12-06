@@ -134,3 +134,75 @@ fn probe_forward() {
     }
     println!("{n} Bilder, zuletzt {last:?} ms");
 }
+
+/// Kanal umlegen bei echtem MPEG-Ton: kurzer Schnitt als VOB, einmal wie auf der DVD und
+/// einmal umgelegt (DVDMANAGER_PROBE=Pfad, PROBE_TITLE, PROBE_OUT=Ordner).
+#[test]
+#[ignore]
+fn probe_stereo_export() {
+    use discslim::engine::audio::{split_frames, Codec, MfDecoder};
+    use discslim::engine::backup::{run, BackupMsg, BackupRequest, Output};
+    use discslim::engine::plan::*;
+    let Ok(path) = std::env::var("DVDMANAGER_PROBE") else { return };
+    let title: usize = std::env::var("PROBE_TITLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let out_dir = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap());
+    let mut disc = Disc::open(Source::open(std::path::Path::new(&path)).unwrap()).unwrap();
+    disc.analyse(false, &mut |_, _| true).unwrap();
+    let disc = std::sync::Arc::new(disc);
+    let t = &disc.titles[title];
+    let stream_of = |vob: &[u8]| -> Vec<u8> {
+        let mut es = Vec::new();
+        for s in vob.chunks_exact(2048) {
+            let h = discslim::dvd::vob::pack_header_len(s);
+            if h + 9 < s.len() && s[h..h + 3] == [0, 0, 1] && s[h + 3] == 0xC0 {
+                let end = (h + 6 + usize::from(u16::from_be_bytes([s[h + 4], s[h + 5]]))).min(2048);
+                let p = h + 9 + usize::from(s[h + 8]);
+                es.extend_from_slice(&s[p..end]);
+            }
+        }
+        es
+    };
+    let levels = |es: &[u8]| -> (f64, f64, f64, usize) {
+        let mut dec = MfDecoder::full(Codec::Mpeg, 2).unwrap();
+        let (mut l, mut r, mut d, mut n) = (0f64, 0f64, 0f64, 0usize);
+        for (s, len) in split_frames(es, Codec::Mpeg) {
+            for v in dec.decode_raw(&es[s..s + len]).chunks_exact(2) {
+                l += f64::from(v[0]).powi(2);
+                r += f64::from(v[1]).powi(2);
+                d += f64::from(v[0] - v[1]).powi(2);
+                n += 1;
+            }
+        }
+        let k = n.max(1) as f64;
+        ((l / k).sqrt(), (r / k).sqrt(), (d / k).sqrt(), n)
+    };
+    let mut results = Vec::new();
+    for fix in [StereoFix::Off, StereoFix::LeftToBoth, StereoFix::RightToBoth] {
+        let mut plan = Plan::new(NO_TARGET);
+        plan.mode = Mode::Reauthor;
+        let mut s = ItemSettings::default();
+        s.stereo[0] = fix;
+        let mut e = ReauthorEntry::new(title, 0, t.chapters.len() - 1, s);
+        e.cut = Cut { start_ms: Some(600_000), end_ms: Some(660_000), exact: false, remove: false };
+        plan.reauthor.push(e);
+        let out = out_dir.join(format!("{fix:?}.vob"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        run(BackupRequest { disc: disc.clone(), plan, output: Output::Vob(out.clone()), deep_analysis: false }, tx, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        for m in rx.iter() {
+            match m {
+                BackupMsg::Done(s) => {
+                    println!("{fix:?}: {s:?}");
+                    break;
+                }
+                BackupMsg::Failed(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        let vob = std::fs::read(&out).unwrap();
+        let es = stream_of(&vob);
+        let (l, r, d, n) = levels(&es);
+        println!("{fix:?}: {} Bytes Ton, {n} Abtastwerte, RMS links {l:.4}, rechts {r:.4}, Unterschied {d:.4}", es.len());
+        results.push(es.len());
+    }
+}
+

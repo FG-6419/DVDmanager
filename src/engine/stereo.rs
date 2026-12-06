@@ -9,7 +9,8 @@
 //!   umgelegt und mit dem Windows-Encoder bei gleicher Datenrate neu kodiert. Jeder Rahmen
 //!   ist dann genau so groß wie vorher und ersetzt ihn an derselben Stelle. Die Laufzeit
 //!   des Encoders wird ausgeglichen, Bild und Ton bleiben beisammen.
-//! - MPEG-Ton lässt sich so nicht neu kodieren und bleibt, wie er ist.
+//! - MPEG-Ton (Layer II, 48 kHz): genauso mit Decoder und Encoder von Windows. Bei fester
+//!   Datenrate ist jeder Rahmen gleich groß und ersetzt den alten an derselben Stelle.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -64,10 +65,39 @@ fn set_ac3_dialnorm(f: &mut [u8], v: u8) {
 #[cfg(windows)]
 pub const AC3_DELAY: usize = 288;
 
-/// Legt den Kanal einer AC-3-Stereo-Spur um: Rahmen hinein, ersetzte Rahmen in derselben
-/// Reihenfolge heraus (mit etwas Verzögerung; der Rest kommt mit `finish`).
+/// Wie [`AC3_DELAY`], für MPEG-Ton.
+#[cfg(windows)]
+pub const MPEG_DELAY: usize = 481;
+
+/// Datenrate eines MPEG-1-Layer-II-Rahmens mit 48 kHz, der zwei Kanäle hat (nicht Mono).
+fn mpeg_stereo_kbps(f: &[u8]) -> Option<u32> {
+    const RATES: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+    if f.len() < 4 || f[0] != 0xFF || f[1] & 0xFE != 0xFC {
+        return None;
+    }
+    // Abtastrate 48 kHz, Kanalmodus nicht Mono
+    if (f[2] >> 2) & 3 != 1 || f[3] >> 6 == 3 {
+        return None;
+    }
+    RATES.get(usize::from(f[2] >> 4)).copied().filter(|r| *r > 0)
+}
+
+/// Passt der Rahmen zum Lauf (gleiches Format, zwei Kanäle)?
+fn fits_run(frame: &[u8], codec: Codec) -> bool {
+    match codec {
+        Codec::Mpeg => mpeg_stereo_kbps(frame).is_some(),
+        _ => ac3_acmod(frame) == Some(2),
+    }
+}
+
+/// Legt den Kanal einer Stereo-Spur um (Dolby Digital oder MPEG-Ton): Rahmen hinein,
+/// ersetzte Rahmen in derselben Reihenfolge heraus (mit etwas Verzögerung; der Rest
+/// kommt mit `finish`).
 #[cfg(windows)]
 pub struct Ac3Fixer {
+    codec: Codec,
+    /// Abtastwerte je Rahmen
+    frame: usize,
     dec: crate::engine::audio::MfDecoder,
     enc: crate::engine::audio::MfEncoder,
     kbps: u32,
@@ -93,7 +123,32 @@ impl Ac3Fixer {
             .ok_or_else(|| tr!("Dolby-Digital-Decoder von Windows fehlt", "Windows Dolby Digital decoder missing").to_string())?;
         let enc = crate::engine::audio::MfEncoder::new(2, kbps)
             .ok_or_else(|| tr!("Dolby-Digital-Encoder von Windows fehlt", "Windows Dolby Digital encoder missing").to_string())?;
-        Ok(Self { dec, enc, kbps, skip: AC3_DELAY, pcm: Vec::new(), enc_out: Vec::new(), waiting: VecDeque::new() })
+        Ok(Self { codec: Codec::Ac3, frame: 1536, dec, enc, kbps, skip: AC3_DELAY, pcm: Vec::new(), enc_out: Vec::new(), waiting: VecDeque::new() })
+    }
+
+    /// Für eine MPEG-Ton-Spur (Layer II, 48 kHz, zwei Kanäle), deren erster Rahmen `first` ist.
+    pub fn new_mpeg(first: &[u8]) -> Result<Self, String> {
+        let kbps = mpeg_stereo_kbps(first).ok_or_else(|| tr!("kein MPEG-Stereoton (Layer II, 48 kHz)", "no MPEG stereo audio (Layer II, 48 kHz)").to_string())?;
+        let dec = crate::engine::audio::MfDecoder::full(Codec::Mpeg, 2)
+            .filter(|d| d.channels() == 2)
+            .ok_or_else(|| tr!("MPEG-Ton-Decoder von Windows fehlt", "Windows MPEG audio decoder missing").to_string())?;
+        let enc = crate::engine::audio::MfEncoder::for_codec(Codec::Mpeg, 2, kbps)
+            .ok_or_else(|| tr!("MPEG-Ton-Encoder von Windows fehlt", "Windows MPEG audio encoder missing").to_string())?;
+        Ok(Self { codec: Codec::Mpeg, frame: 1152, dec, enc, kbps, skip: MPEG_DELAY, pcm: Vec::new(), enc_out: Vec::new(), waiting: VecDeque::new() })
+    }
+
+    /// Für eine Spur im Format `codec`, deren erster Rahmen `first` ist.
+    fn for_codec(codec: Codec, first: &[u8]) -> Result<Self, String> {
+        match codec {
+            Codec::Mpeg => Self::new_mpeg(first),
+            _ => Self::new(first),
+        }
+    }
+
+    /// Nur für Messungen: Verzögerung, die ausgeglichen wird (Abtastwerte).
+    pub fn with_delay(mut self, samples: usize) -> Self {
+        self.skip = samples;
+        self
     }
 
     pub fn kbps(&self) -> u32 {
@@ -105,7 +160,7 @@ impl Ac3Fixer {
     /// Ergebnis: dieser Rahmen bleibt, wie er war (auch bei `StereoFix::Off`). Rahmen ohne
     /// Kopie laufen trotzdem durch Decoder und Encoder, damit an den Grenzen nichts fehlt.
     pub fn feed(&mut self, frame: &[u8], fix: StereoFix) -> Vec<Option<Vec<u8>>> {
-        let dialnorm = if ac3_acmod(frame) == Some(2) && frame.len() >= 8 { ac3_dialnorm(frame) } else { 31 };
+        let dialnorm = if self.codec == Codec::Ac3 && ac3_acmod(frame) == Some(2) && frame.len() >= 8 { ac3_dialnorm(frame) } else { 31 };
         self.waiting.push_back((frame.len(), dialnorm, fix.is_on()));
         let mut pcm = self.dec.decode_raw(frame);
         fix.apply_interleaved(&mut pcm);
@@ -118,7 +173,7 @@ impl Ac3Fixer {
 
     /// Restliche Rahmen: Stille hinterher, damit der Encoder alles herausgibt.
     pub fn finish(&mut self) -> Vec<Option<Vec<u8>>> {
-        let want = self.waiting.len() * 1536 * 2 + 1536 * 2 * 2;
+        let want = self.waiting.len() * self.frame * 2 + self.frame * 2 * 2;
         if self.pcm.len() < want {
             self.pcm.resize(want, 0.0);
         }
@@ -131,7 +186,7 @@ impl Ac3Fixer {
     }
 
     fn encode_ready(&mut self) {
-        let step = 1536 * 2;
+        let step = self.frame * 2;
         let n = self.pcm.len() / step * step;
         if n > 0 {
             let chunk: Vec<f32> = self.pcm.drain(..n).collect();
@@ -143,8 +198,8 @@ impl Ac3Fixer {
         let mut out = Vec::new();
         let mut pos = 0;
         while !self.waiting.is_empty() {
-            let Some(s) = find_sync(&self.enc_out, pos, Codec::Ac3) else { break };
-            let Some(len) = frame_len(&self.enc_out[s..], Codec::Ac3) else {
+            let Some(s) = find_sync(&self.enc_out, pos, self.codec) else { break };
+            let Some(len) = frame_len(&self.enc_out[s..], self.codec) else {
                 pos = s + 1;
                 continue;
             };
@@ -155,7 +210,7 @@ impl Ac3Fixer {
             let (want_len, dialnorm, write) = self.waiting.pop_front().unwrap_or((0, 31, false));
             let mut f = self.enc_out[s..s + len].to_vec();
             if write && len == want_len {
-                if ac3_acmod(&f) == Some(2) {
+                if self.codec == Codec::Ac3 && ac3_acmod(&f) == Some(2) {
                     set_ac3_dialnorm(&mut f, dialnorm);
                     crate::engine::audiofade::ac3::fix_crc(&mut f);
                 }
@@ -254,9 +309,10 @@ fn write_at(files: &[File], f: usize, off: u64, data: &[u8]) -> Res<()> {
     }
 }
 
-/// Strom einer AC-3-Spur, verteilt auf viele Pakete.
+/// Strom einer AC-3- oder MPEG-Ton-Spur, verteilt auf viele Pakete.
 #[cfg(windows)]
 struct Ac3Track {
+    codec: Codec,
     phys: u8,
     fixer: Option<Ac3Fixer>,
     failed: Option<String>,
@@ -272,8 +328,8 @@ struct Ac3Track {
 
 #[cfg(windows)]
 impl Ac3Track {
-    fn new(phys: u8) -> Self {
-        Self { phys, fixer: None, failed: None, buf: Vec::new(), buf_at: 0, total: 0, segs: VecDeque::new(), frames: VecDeque::new(), replaced: 0 }
+    fn new(codec: Codec, phys: u8) -> Self {
+        Self { codec, phys, fixer: None, failed: None, buf: Vec::new(), buf_at: 0, total: 0, segs: VecDeque::new(), frames: VecDeque::new(), replaced: 0 }
     }
 
     /// Kanal-Kopie für das Paket, in dem Byte `at` liegt.
@@ -290,11 +346,16 @@ impl Ac3Track {
         self.buf.extend_from_slice(data);
         let mut pos = 0;
         loop {
-            let Some(s) = find_sync(&self.buf, pos, Codec::Ac3) else {
+            let Some(s) = find_sync(&self.buf, pos, self.codec) else {
                 pos = self.buf.len().saturating_sub(1);
                 break;
             };
-            let Some(len) = frame_len(&self.buf[s..], Codec::Ac3).filter(|l| *l > 7) else {
+            let Some(len) = frame_len(&self.buf[s..], self.codec).filter(|l| *l > 7) else {
+                if s + 8 > self.buf.len() {
+                    // Kopf reicht ins nächste Paket: auf den Rest warten
+                    pos = s;
+                    break;
+                }
                 pos = s + 1;
                 continue;
             };
@@ -306,8 +367,8 @@ impl Ac3Track {
             let at = self.buf_at + s as u64;
             let fix = self.fix_at(at);
             pos = s + len;
-            if self.fixer.is_some() && ac3_acmod(&frame) != Some(2) {
-                // Anderer Ton (z. B. 5.1 in einem anderen Titel): hier endet der Lauf
+            if self.fixer.as_ref().is_some_and(|f| !fits_run(&frame, self.codec) || f.kbps != self.kbps_of(&frame)) {
+                // Anderer Ton (z. B. 5.1 oder andere Datenrate in einem anderen Titel): hier endet der Lauf
                 self.finish(files)?;
             }
             if self.fixer.is_none() {
@@ -319,7 +380,7 @@ impl Ac3Track {
                     }
                     continue;
                 }
-                match Ac3Fixer::new(&frame) {
+                match Ac3Fixer::for_codec(self.codec, &frame) {
                     Ok(f) => self.fixer = Some(f),
                     Err(e) => {
                         self.failed = Some(e);
@@ -334,6 +395,15 @@ impl Ac3Track {
         self.buf.drain(..pos);
         self.buf_at += pos as u64;
         Ok(())
+    }
+
+    /// Datenrate eines Rahmens (kBit/s); 0, wenn unbekannt.
+    fn kbps_of(&self, frame: &[u8]) -> u32 {
+        match self.codec {
+            Codec::Mpeg => mpeg_stereo_kbps(frame),
+            _ => ac3_kbps(frame),
+        }
+        .unwrap_or(0)
     }
 
     /// Laufenden Durchgang abschließen; danach beginnt beim nächsten umzulegenden Rahmen
@@ -370,6 +440,18 @@ impl Ac3Track {
     }
 }
 
+/// Stelle der Spur `codec`/`phys` in der Liste; legt sie an, wenn es sie noch nicht gibt.
+#[cfg(windows)]
+fn track_index(tracks: &mut Vec<Ac3Track>, codec: Codec, phys: u8) -> usize {
+    match tracks.iter().position(|t| t.codec == codec && t.phys == phys) {
+        Some(k) => k,
+        None => {
+            tracks.push(Ac3Track::new(codec, phys));
+            tracks.len() - 1
+        }
+    }
+}
+
 /// Legt in allen Dateigruppen (je Gruppe ein fortlaufender Strom, z. B. VTS_01_1..n.VOB)
 /// die Kanäle um, jeweils so, wie es der Abschnitt vorgibt, in dem ein Paket liegt.
 pub fn fix_groups(groups: &[ZonedGroup], progress: &mut dyn FnMut(f32) -> bool) -> Res<StereoReport> {
@@ -381,6 +463,8 @@ pub fn fix_groups(groups: &[ZonedGroup], progress: &mut dyn FnMut(f32) -> bool) 
     let total: u64 = groups.iter().flat_map(|g| &g.files).filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>().max(1);
     let mut done = 0u64;
     let mut tracks_seen = [false; 8];
+    // Ohne Windows-Encoder bleibt MPEG-Ton, wie er ist
+    #[allow(unused_mut)]
     let mut mpeg_seen = [false; 8];
     for group in groups {
         let files: Vec<File> = group
@@ -427,8 +511,20 @@ pub fn fix_groups(groups: &[ZonedGroup], progress: &mut dyn FnMut(f32) -> bool) 
                     let id = s[h + 3];
                     let end = (h + 6 + usize::from(u16::from_be_bytes([s[h + 4], s[h + 5]]))).min(SECTOR);
                     let p = h + 9 + usize::from(s[h + 8]);
-                    if (0xC0..=0xC7).contains(&id) && fixes[usize::from(id & 7)].is_on() {
-                        mpeg_seen[usize::from(id & 7)] = true;
+                    if (0xC0..=0xC7).contains(&id) {
+                        // MPEG-Ton: Nutzdaten direkt nach dem Paketkopf
+                        let phys = usize::from(id & 7);
+                        if any_on[phys] && p < end {
+                            #[cfg(windows)]
+                            {
+                                let k = track_index(&mut ac3, Codec::Mpeg, phys as u8);
+                                ac3[k].push(&files, fi, at + p as u64, &s[p..end], fixes[phys])?;
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                mpeg_seen[phys] |= fixes[phys].is_on();
+                            }
+                        }
                         continue;
                     }
                     if id != 0xBD || p + 7 > end {
@@ -445,13 +541,7 @@ pub fn fix_groups(groups: &[ZonedGroup], progress: &mut dyn FnMut(f32) -> bool) 
                         0x80 => {
                             #[cfg(windows)]
                             {
-                                let k = match ac3.iter().position(|t| usize::from(t.phys) == phys) {
-                                    Some(k) => k,
-                                    None => {
-                                        ac3.push(Ac3Track::new(phys as u8));
-                                        ac3.len() - 1
-                                    }
-                                };
+                                let k = track_index(&mut ac3, Codec::Ac3, phys as u8);
                                 ac3[k].push(&files, fi, at + (p + 4) as u64, &s[p + 4..end], fix)?;
                             }
                         }

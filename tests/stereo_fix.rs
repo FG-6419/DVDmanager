@@ -198,3 +198,192 @@ mod ac3 {
         assert!((pr - pa).abs() <= 8, "Versatz rechts {} Abtastwerte", pr - pa);
     }
 }
+
+#[cfg(windows)]
+mod mpeg {
+    use discslim::engine::audio::*;
+    use discslim::engine::plan::StereoFix;
+    use discslim::engine::stereo::Ac3Fixer;
+
+    const FRAMES: usize = 100;
+    const CLICK: usize = 1152 * 40 + 500;
+
+    /// Links: leiser Ton mit einem kurzen Knack; rechts: Stille.
+    fn left_only() -> Vec<f32> {
+        let n = 1152 * FRAMES;
+        let mut pcm = vec![0f32; n * 2];
+        for i in 0..n {
+            let t = i as f32 / 48_000.0;
+            let mut v = (t * 330.0 * std::f32::consts::TAU).sin() * 0.05;
+            if (CLICK..CLICK + 24).contains(&i) {
+                v = 0.9;
+            }
+            pcm[i * 2] = v;
+        }
+        pcm
+    }
+
+    pub fn encode(kbps: u32) -> Vec<u8> {
+        let mut enc = MfEncoder::for_codec(Codec::Mpeg, 2, kbps).expect("MPEG-Encoder");
+        let mut es = Vec::new();
+        enc.encode(&left_only(), &mut es);
+        enc.finish(&mut es);
+        es
+    }
+
+    fn decode(es: &[u8]) -> Vec<f32> {
+        let mut dec = MfDecoder::full(Codec::Mpeg, 2).expect("MPEG-Decoder");
+        let mut out = Vec::new();
+        for (s, l) in split_frames(es, Codec::Mpeg) {
+            out.extend(dec.decode_raw(&es[s..s + l]));
+        }
+        out
+    }
+
+    /// Erster Abtastwert über der halben Knack-Höhe
+    fn onset(pcm: &[f32], ch: usize) -> i64 {
+        pcm.chunks_exact(2).position(|v| v[ch].abs() > 0.45).map(|p| p as i64).unwrap_or(-1)
+    }
+
+    fn rms(pcm: &[f32], ch: usize) -> f64 {
+        let v: Vec<f64> = pcm.chunks_exact(2).map(|p| f64::from(p[ch])).collect();
+        (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+    }
+
+    /// Ersetzt die Rahmen von `es` mit dem Fixer; liefert neuen Strom und Zahl ersetzter Rahmen.
+    fn fix(es: &[u8], fixer: Ac3Fixer) -> (Vec<u8>, usize) {
+        let mut fixer = fixer;
+        let frames = split_frames(es, Codec::Mpeg);
+        let mut out = Vec::new();
+        for &(s, l) in &frames {
+            out.extend(fixer.feed(&es[s..s + l], StereoFix::LeftToBoth));
+        }
+        out.extend(fixer.finish());
+        assert_eq!(out.len(), frames.len());
+        let mut fixed = es.to_vec();
+        let mut n = 0;
+        for (&(s, l), f) in frames.iter().zip(&out) {
+            if let Some(f) = f {
+                assert_eq!(f.len(), l);
+                fixed[s..s + l].copy_from_slice(f);
+                n += 1;
+            }
+        }
+        (fixed, n)
+    }
+
+    /// Misst die Laufzeit von Decoder und Encoder (nur von Hand).
+    #[test]
+    #[ignore]
+    fn measure_delay() {
+        let es = encode(224);
+        let first = split_frames(&es, Codec::Mpeg)[0];
+        let (fixed, _) = fix(&es, Ac3Fixer::new_mpeg(&es[first.0..first.0 + first.1]).unwrap().with_delay(0));
+        let (a, b) = (decode(&es), decode(&fixed));
+        println!("Knack: Original {}, umgelegt rechts {} → Laufzeit {}", onset(&a, 0), onset(&b, 1), onset(&b, 1) - onset(&a, 0));
+    }
+
+    /// MPEG-Ton in VOB-Paketen (Strom 0xC0), dazwischen Füllpakete: nur Tonbytes ändern sich.
+    #[test]
+    fn vob_file_left_to_both() {
+        let es = encode(224);
+        // Drei Rahmen (je 672 Bytes) und ein Byte je Paket: Die Paketgrenzen wandern durch
+        // die Rahmen, anfangs mitten durch deren Kopf.
+        let room = 672 * 3 + 1;
+        let mut vob = Vec::new();
+        let mut pos = 0;
+        while pos < es.len() {
+            let mut s = vec![0u8; 2048];
+            s[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+            s[4] = 0x44;
+            s[13] = 0xF8;
+            s[14..18].copy_from_slice(&[0, 0, 1, 0xC0]);
+            let take = (es.len() - pos).min(room);
+            s[18..20].copy_from_slice(&((3 + take) as u16).to_be_bytes());
+            s[20] = 0x81;
+            s[23..23 + take].copy_from_slice(&es[pos..pos + take]);
+            let used = 23 + take;
+            if 2048 - used >= 7 {
+                s[used..used + 4].copy_from_slice(&[0, 0, 1, 0xBE]);
+                s[used + 4..used + 6].copy_from_slice(&((2048 - used - 6) as u16).to_be_bytes());
+                s[used + 6..].fill(0xFF);
+            }
+            pos += take;
+            vob.extend_from_slice(&s);
+            let mut f = vec![0x5Au8; 2048];
+            f[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+            f[13] = 0xF8;
+            f[14..18].copy_from_slice(&[0, 0, 1, 0xBE]);
+            f[18..20].copy_from_slice(&(2048u16 - 20).to_be_bytes());
+            vob.extend_from_slice(&f);
+        }
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("testwork").join("stereo_mpeg");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VTS_01_1.VOB");
+        std::fs::write(&path, &vob).unwrap();
+        let mut fixes = [StereoFix::Off; 8];
+        fixes[0] = StereoFix::LeftToBoth;
+        let group = discslim::engine::stereo::ZonedGroup::whole(vec![path.clone()], fixes);
+        let r = discslim::engine::stereo::fix_groups(&[group], &mut |_| true).unwrap();
+        assert_eq!(r.tracks, 1, "{r:?}");
+        assert!(r.notes.is_empty(), "{r:?}");
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after.len(), vob.len());
+        let mut fixed = Vec::new();
+        for (k, (a, b)) in vob.chunks_exact(2048).zip(after.chunks_exact(2048)).enumerate() {
+            if a[17] != 0xC0 {
+                assert_eq!(a, b, "Paket {k} verändert");
+            } else {
+                assert_eq!(a[..23], b[..23], "Kopf von Paket {k} verändert");
+                let len = usize::from(u16::from_be_bytes([b[18], b[19]]));
+                fixed.extend_from_slice(&b[23..20 + len]);
+            }
+        }
+        assert_eq!(fixed.len(), es.len());
+        let (a, b) = (decode(&es), decode(&fixed));
+        assert!(rms(&b, 1) > 0.02, "rechts hörbar: {}", rms(&b, 1));
+        assert_eq!(onset(&a, 0), onset(&b, 1), "Knack rechts an derselben Stelle");
+        // Jeder Rahmen umgelegt (bis auf die Ränder): rechts klingt wie links
+        let per = 1152 * 2;
+        let n = b.len() / per;
+        let odd: Vec<usize> = (3..n.saturating_sub(3))
+            .filter(|k| {
+                let f = &b[k * per..(k + 1) * per];
+                let d: f64 = f.chunks_exact(2).map(|p| f64::from(p[0] - p[1]).powi(2)).sum();
+                let e: f64 = f.chunks_exact(2).map(|p| f64::from(p[0]).powi(2)).sum();
+                d > 0.04 * e
+            })
+            .collect();
+        assert!(odd.is_empty(), "Rahmen nicht umgelegt: {odd:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn left_to_both_224() {
+        check(224);
+    }
+
+    #[test]
+    fn left_to_both_384() {
+        check(384);
+    }
+
+    fn check(kbps: u32) {
+        let es = encode(kbps);
+        let frames = split_frames(&es, Codec::Mpeg);
+        assert!(frames.len() >= FRAMES - 2, "{} Rahmen", frames.len());
+        let first = frames[0];
+        let (fixed, replaced) = fix(&es, Ac3Fixer::new_mpeg(&es[first.0..first.0 + first.1]).expect("Fixer"));
+        assert!(replaced + 2 >= frames.len(), "nur {replaced} von {} Rahmen ersetzt", frames.len());
+        let a = decode(&es);
+        let b = decode(&fixed);
+        assert!(rms(&a, 1) < 0.001, "Original rechts still");
+        assert!(rms(&b, 1) > 0.02, "rechts jetzt hörbar: {}", rms(&b, 1));
+        let (pa, pl, pr) = (onset(&a, 0), onset(&b, 0), onset(&b, 1));
+        eprintln!("Knack: Original {pa}, neu links {pl}, rechts {pr}");
+        assert!(pa > 0);
+        assert!((pl - pa).abs() <= 8, "Versatz links {} Abtastwerte", pl - pa);
+        assert!((pr - pa).abs() <= 8, "Versatz rechts {} Abtastwerte", pr - pa);
+    }
+}
