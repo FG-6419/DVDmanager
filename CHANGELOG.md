@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.077 · 2026-12-08 16:48
+
+- Cover-Scan zerlegen: Rück- und Vorderseite sind in der Vorschau je mit einem Rahmen markiert (grün hinten, blau vorn). Die Rahmen lassen sich an Kanten und Ecken in der Größe ändern und in der Mitte gefasst verschieben, um den Ausschnitt anzupassen. Außerhalb der Rahmen ist der Scan abgedunkelt. Jeder Rahmen zeigt Zieldatei und Größe der gespeicherten Seite. „Neu erkennen“, „Um 180° drehen“ und „Rücken entfernen“ setzen die Rahmen des angezeigten Scans auf die Erkennung zurück.
+- Cover-Scan zerlegen mit mehreren Scans: Mit ‹ und › wird zwischen den Scans geblättert, und jeder Scan behält dabei seine Rahmen. „Diesen Scan zerlegen“ markiert, was beim Speichern zerlegt wird; anfangs sind alle markiert. „n Scans zerlegen“ speichert alle markierten im Hintergrund, angesehene mit ihren Rahmen, die übrigen mit der automatischen Erkennung. Danach zeigt eine Übersicht je Scan das Ergebnis. Das bisherige „Speichern und weiter“ / „Überspringen“ entfällt.
+
 ## 1.0.076 · 2026-12-08 16:12
 
 - Cover-Scan zerlegen: Neue Option „Rücken entfernen“ (standardmäßig an). Ist sie aus, wird in der Mitte des Rückens geteilt, und jede Seite behält ihre Hälfte.

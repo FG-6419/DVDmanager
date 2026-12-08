@@ -1285,7 +1285,14 @@ impl App {
                     self.start_cover_split(ctx, files, remove);
                 }
             }
-            // „coverbatch“: wie „cover“, dann „Alle speichern“ (schreibt neben die Scans!)
+            // DISCSLIM_COVERGO="Index[,1]": zu diesem Scan blättern (mit 1: Markierung entfernen)
+            ("cover" | "coverbatch", 30) => {
+                let v: Vec<usize> = std::env::var("DISCSLIM_COVERGO").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if let Some(i) = v.first() {
+                    self.dev_cover_goto(ctx, *i, v.get(1) == Some(&1));
+                }
+            }
+            // „coverbatch“: wie „cover“, dann markierte Scans zerlegen (schreibt neben die Scans!)
             ("coverbatch", 90) => self.dev_cover_batch(ctx),
             ("filecheck", 5) => {
                 // „Datei prüfen“ mit den Dateien aus DISCSLIM_CHECK (durch | getrennt)

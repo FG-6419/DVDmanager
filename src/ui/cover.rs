@@ -1,17 +1,19 @@
-//! „Cover-Scan zerlegen“: lädt Scans im Hintergrund, zeigt je Scan den Vorschlag (Drehung,
-//! Rand, Rücken) und speichert Vorder- und Rückseite als „Name_a.jpg“ / „Name_b.jpg“.
-//! Bei mehreren Scans geht es nach dem Speichern zum nächsten; die übrigen lassen sich
-//! auch in einem Rutsch mit der automatischen Erkennung speichern.
+//! „Cover-Scan zerlegen“: zeigt einen oder mehrere Scans mit je einem Rahmen für Rück- und
+//! Vorderseite. Die Rahmen kommen aus der Erkennung (Drehung, Rand, Rücken) und lassen sich
+//! an Kanten und Ecken in der Größe ändern oder als Ganzes verschieben. Bei mehreren Scans
+//! wird vor- und zurückgeblättert; jeder Scan lässt sich zum Zerlegen markieren. „Speichern“
+//! zerlegt alle markierten Scans im Hintergrund – angesehene mit ihren Rahmen, die übrigen
+//! mit der automatischen Erkennung – zu „Name_a.jpg“ (vorn) und „Name_b.jpg“ (hinten).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, TextureOptions, Vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2};
 use egui_phosphor::regular as ic;
 
-use discslim::engine::cover::{output_paths, save, CoverLayout, CoverScan, OUT_WIDTH};
+use discslim::engine::cover::{output_paths, save, CoverLayout, CoverRects, CoverScan, OUT_WIDTH};
 
 use super::dialogs::modal;
 use super::style::{check, primary_button, semibold, soft_button};
@@ -19,32 +21,56 @@ use super::App;
 
 type Saved = Result<(PathBuf, PathBuf), String>;
 
+/// Kleinste Rahmenseite (Anteil von Breite bzw. Höhe)
+const MIN_SIDE: f32 = 0.02;
+/// Fangbereich für Kanten und Ecken in Bildschirmpunkten
+const GRAB: f32 = 7.0;
+
 /// Was aus einem Scan geworden ist.
 enum Outcome {
     Saved,
-    Skipped,
     Failed(String),
 }
 
-/// Der gerade angezeigte Scan.
-struct Current {
+/// Ein gewählter Scan.
+struct Entry {
+    path: PathBuf,
+    /// Ergebnis der Erkennung (nach dem ersten Ansehen)
+    layout: Option<CoverLayout>,
+    /// Von Hand gesetzte Rahmen (gelten für `layout.turn`)
+    manual: Option<CoverRects>,
+    /// Wird beim Speichern zerlegt
+    marked: bool,
+    outcome: Option<Outcome>,
+}
+
+impl Entry {
+    fn rects(&self, remove_spine: bool) -> Option<CoverRects> {
+        self.manual.or_else(|| self.layout.map(|l| l.rects(remove_spine)))
+    }
+}
+
+/// Gezogener Rahmen: 0 hinten, 1 vorn; Kanten als Bits (1 links, 2 oben, 4 rechts, 8 unten),
+/// 0 = ganzen Rahmen verschieben.
+#[derive(Clone, Copy)]
+struct Drag {
+    which: usize,
+    edges: u8,
+    start: CoverRects,
+    from: Pos2,
+}
+
+/// Der angezeigte Scan.
+struct View {
     load: Option<Receiver<Result<CoverScan, String>>>,
     scan: Option<Arc<CoverScan>>,
-    layout: Option<CoverLayout>,
     /// Vorschaubild und die Drehung, für die es gilt
     tex: Option<(u8, egui::TextureHandle)>,
-    /// Gezogene Rückenkante: 0 links, 1 rechts
-    drag: Option<u8>,
-    saving: Option<Receiver<Saved>>,
-    result: Option<Saved>,
+    drag: Option<Drag>,
     error: Option<String>,
 }
 
-impl Current {
-    fn empty() -> Self {
-        Self { load: None, scan: None, layout: None, tex: None, drag: None, saving: None, result: None, error: None }
-    }
-
+impl View {
     fn start(ctx: &egui::Context, path: &Path) -> Self {
         let (tx, rx) = channel();
         let (p2, ctx2) = (path.to_path_buf(), ctx.clone());
@@ -52,32 +78,124 @@ impl Current {
             let _ = tx.send(CoverScan::load(&p2));
             ctx2.request_repaint();
         });
-        Self { load: Some(rx), scan: None, layout: None, tex: None, drag: None, saving: None, result: None, error: None }
+        Self { load: Some(rx), scan: None, tex: None, drag: None, error: None }
     }
 }
 
-/// Automatisches Speichern der übrigen Scans im Hintergrund.
+/// Speichern im Hintergrund.
 struct Batch {
     rx: Receiver<(usize, Saved)>,
     cancel: Arc<AtomicBool>,
-    /// Anzahl der Scans in diesem Durchlauf
     total: usize,
     got: usize,
+    /// Index des Scans, der gerade bearbeitet wird
+    now: Option<usize>,
 }
 
 pub(super) struct CoverDialog {
-    files: Vec<PathBuf>,
-    /// Index des angezeigten Scans; `files.len()` = alle erledigt
+    files: Vec<Entry>,
     index: usize,
-    cur: Current,
-    /// Ergebnis je Scan (gleiche Reihenfolge wie `files`)
-    outcome: Vec<Option<Outcome>>,
+    view: View,
     remove_spine: bool,
     batch: Option<Batch>,
+    /// Speichern beendet: Übersicht zeigen
+    finished: bool,
 }
 
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+fn get(r: &CoverRects, which: usize) -> [f32; 4] {
+    if which == 0 {
+        r.back
+    } else {
+        r.front
+    }
+}
+
+fn set(r: &mut CoverRects, which: usize, v: [f32; 4]) {
+    if which == 0 {
+        r.back = v;
+    } else {
+        r.front = v;
+    }
+}
+
+/// Rahmen nach dem Ziehen um (`dx`, `dy`) (Anteile).
+fn dragged(r: [f32; 4], edges: u8, dx: f32, dy: f32) -> [f32; 4] {
+    let [mut l, mut t, mut rr, mut b] = r;
+    if edges == 0 {
+        let dx = dx.clamp(-l, 1.0 - rr);
+        let dy = dy.clamp(-t, 1.0 - b);
+        return [l + dx, t + dy, rr + dx, b + dy];
+    }
+    if edges & 1 != 0 {
+        l = (l + dx).clamp(0.0, rr - MIN_SIDE);
+    }
+    if edges & 4 != 0 {
+        rr = (rr + dx).clamp(l + MIN_SIDE, 1.0);
+    }
+    if edges & 2 != 0 {
+        t = (t + dy).clamp(0.0, b - MIN_SIDE);
+    }
+    if edges & 8 != 0 {
+        b = (b + dy).clamp(t + MIN_SIDE, 1.0);
+    }
+    [l, t, rr, b]
+}
+
+/// Was unter dem Mauszeiger liegt: (Rahmen, Kanten). Kanten gehen vor dem Verschieben,
+/// bei gemeinsamen Kanten gewinnt der Rahmen, in dem der Zeiger steht.
+fn hit(screen: [Rect; 2], pos: Pos2) -> Option<(usize, u8)> {
+    let mut best: Option<(u8, usize, u8)> = None;
+    for (i, r) in screen.iter().enumerate() {
+        if !r.expand(GRAB).contains(pos) {
+            continue;
+        }
+        let near = |a: f32, b: f32| (a - b).abs() < GRAB;
+        let mut e = 0u8;
+        if near(pos.x, r.left()) {
+            e |= 1;
+        }
+        if near(pos.y, r.top()) {
+            e |= 2;
+        }
+        if near(pos.x, r.right()) {
+            e |= 4;
+        }
+        if near(pos.y, r.bottom()) {
+            e |= 8;
+        }
+        // Sehr schmale Rahmen: nur die nähere Kante
+        if e & 5 == 5 {
+            e &= if (pos.x - r.left()).abs() <= (pos.x - r.right()).abs() { !4 } else { !1 };
+        }
+        if e & 10 == 10 {
+            e &= if (pos.y - r.top()).abs() <= (pos.y - r.bottom()).abs() { !8 } else { !2 };
+        }
+        let inside = r.contains(pos);
+        let score = match (e != 0, inside) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 1,
+            _ => 0,
+        };
+        if score > 0 && best.is_none_or(|b| score > b.0) {
+            best = Some((score, i, e));
+        }
+    }
+    best.map(|(_, i, e)| (i, e))
+}
+
+fn cursor_for(edges: u8) -> CursorIcon {
+    match edges {
+        0 => CursorIcon::Move,
+        1 | 4 => CursorIcon::ResizeHorizontal,
+        2 | 8 => CursorIcon::ResizeVertical,
+        3 | 12 => CursorIcon::ResizeNwSe,
+        _ => CursorIcon::ResizeNeSw,
+    }
 }
 
 impl CoverDialog {
@@ -85,52 +203,67 @@ impl CoverDialog {
         self.files.len() > 1
     }
 
-    /// Zum nächsten Scan; nach dem letzten bleibt nur die Übersicht.
-    fn advance(&mut self, ctx: &egui::Context) {
-        self.index += 1;
-        if let Some(path) = self.files.get(self.index) {
-            self.cur = Current::start(ctx, path);
-        } else {
-            self.cur = Current::empty();
+    fn go(&mut self, ctx: &egui::Context, index: usize) {
+        if index < self.files.len() && index != self.index {
+            self.index = index;
+            self.view = View::start(ctx, &self.files[index].path);
         }
     }
 
-    /// Den angezeigten Scan (mit den Einstellungen des Nutzers) und alle folgenden
-    /// (mit automatischer Erkennung) im Hintergrund speichern.
+    /// Alle markierten Scans im Hintergrund zerlegen.
     fn start_batch(&mut self, ctx: &egui::Context) {
-        let first = match (&self.cur.scan, self.cur.layout) {
-            (Some(s), Some(l)) => Some((s.clone(), l)),
-            _ => None,
-        };
-        let jobs: Vec<(usize, PathBuf)> = (self.index..self.files.len()).map(|i| (i, self.files[i].clone())).collect();
+        // (Index, Pfad, schon geladener Scan, Drehung und Rahmen – sonst automatisch)
+        type Job = (usize, PathBuf, Option<Arc<CoverScan>>, Option<(u8, CoverRects)>);
+        let jobs: Vec<Job> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.marked)
+            .map(|(i, e)| {
+                let scan = if i == self.index { self.view.scan.clone() } else { None };
+                let preset = e.layout.zip(e.rects(self.remove_spine)).map(|(l, r)| (l.turn, r));
+                (i, e.path.clone(), scan, preset)
+            })
+            .collect();
+        for e in &mut self.files {
+            if e.marked {
+                e.outcome = None;
+            }
+        }
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (c2, ctx2, spine) = (cancel.clone(), ctx.clone(), self.remove_spine);
         let total = jobs.len();
         std::thread::spawn(move || {
-            let mut first = first;
-            for (i, path) in jobs {
+            for (i, path, scan, preset) in jobs {
                 if c2.load(Ordering::Relaxed) {
                     break;
                 }
-                let r = match first.take() {
-                    Some((s, l)) => save(&s, &l, &path, spine),
-                    None => CoverScan::load(&path).and_then(|s| save(&s, &s.detect(), &path, spine)),
+                let scan = match scan {
+                    Some(s) => Ok(s),
+                    None => CoverScan::load(&path).map(Arc::new),
                 };
+                let r = scan.and_then(|s| {
+                    let (turn, rects) = preset.unwrap_or_else(|| {
+                        let l = s.detect();
+                        (l.turn, l.rects(spine))
+                    });
+                    save(&s, turn, &rects, &path)
+                });
                 if tx.send((i, r)).is_err() {
                     break;
                 }
                 ctx2.request_repaint();
             }
         });
-        self.batch = Some(Batch { rx, cancel, total, got: 0 });
+        let now = self.files.iter().position(|e| e.marked);
+        self.batch = Some(Batch { rx, cancel, total, got: 0, now });
     }
 }
 
 impl App {
     /// Fragt nach einem oder mehreren Scans und öffnet sie.
-    pub(super) fn open_cover_split(&mut self, ctx: &egui::Context) {
-        let remove_spine = self.cover.as_ref().is_none_or(|d| d.remove_spine);
+    pub(super) fn open_cover_split(&mut self, ctx: &egui::Context, remove_spine: bool) {
         let Some(files) = self
             .load_dialog(tr!("Cover-Scans zerlegen", "Split cover scans"))
             .add_filter(tr!("Bild", "Image"), &["jpg", "jpeg", "png"])
@@ -143,7 +276,7 @@ impl App {
         self.start_cover_split(ctx, files, remove_spine);
     }
 
-    /// Entwicklerzustand: „Alle speichern“ auslösen.
+    /// Entwicklerzustand: markierte Scans speichern.
     #[cfg(debug_assertions)]
     pub(super) fn dev_cover_batch(&mut self, ctx: &egui::Context) {
         if let Some(d) = &mut self.cover {
@@ -151,38 +284,38 @@ impl App {
         }
     }
 
+    /// Entwicklerzustand: zu einem Scan blättern und optional die Markierung entfernen.
+    #[cfg(debug_assertions)]
+    pub(super) fn dev_cover_goto(&mut self, ctx: &egui::Context, index: usize, unmark: bool) {
+        if let Some(d) = &mut self.cover {
+            d.go(ctx, index);
+            if let Some(e) = d.files.get_mut(index) {
+                e.marked = !unmark;
+            }
+        }
+    }
+
     pub(super) fn start_cover_split(&mut self, ctx: &egui::Context, files: Vec<PathBuf>, remove_spine: bool) {
         let Some(first) = files.first() else { return };
-        let cur = Current::start(ctx, first);
-        let outcome = files.iter().map(|_| None).collect();
-        self.cover = Some(CoverDialog { files, index: 0, cur, outcome, remove_spine, batch: None });
+        let view = View::start(ctx, first);
+        let files = files.into_iter().map(|path| Entry { path, layout: None, manual: None, marked: true, outcome: None }).collect();
+        self.cover = Some(CoverDialog { files, index: 0, view, remove_spine, batch: None, finished: false });
     }
 
     pub(super) fn dialog_cover(&mut self, ctx: &egui::Context) {
         let Some(mut dlg) = self.cover.take() else { return };
-        if let Some(rx) = &dlg.cur.load {
+        if let Some(rx) = &dlg.view.load {
             if let Ok(r) = rx.try_recv() {
-                dlg.cur.load = None;
+                dlg.view.load = None;
                 match r {
                     Ok(scan) => {
-                        dlg.cur.layout = Some(scan.detect());
-                        dlg.cur.scan = Some(Arc::new(scan));
+                        let e = &mut dlg.files[dlg.index];
+                        if e.layout.is_none() {
+                            e.layout = Some(scan.detect());
+                        }
+                        dlg.view.scan = Some(Arc::new(scan));
                     }
-                    Err(e) => dlg.cur.error = Some(e),
-                }
-            }
-        }
-        if let Some(rx) = &dlg.cur.saving {
-            if let Ok(r) = rx.try_recv() {
-                dlg.cur.saving = None;
-                let ok = r.is_ok();
-                if ok {
-                    dlg.outcome[dlg.index] = Some(Outcome::Saved);
-                }
-                dlg.cur.result = Some(r);
-                // Mehrere Scans: nach erfolgreichem Speichern gleich zum nächsten
-                if ok && dlg.multi() {
-                    dlg.advance(ctx);
+                    Err(e) => dlg.view.error = Some(e),
                 }
             }
         }
@@ -192,10 +325,11 @@ impl App {
                 match b.rx.try_recv() {
                     Ok((i, r)) => {
                         b.got += 1;
-                        dlg.outcome[i] = Some(match r {
+                        dlg.files[i].outcome = Some(match r {
                             Ok(_) => Outcome::Saved,
                             Err(e) => Outcome::Failed(e),
                         });
+                        b.now = dlg.files.iter().enumerate().skip(i + 1).find(|(_, e)| e.marked).map(|(k, _)| k);
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -206,22 +340,22 @@ impl App {
             }
             if ended || b.got >= b.total {
                 dlg.batch = None;
-                dlg.index = dlg.files.len();
-                dlg.cur = Current::empty();
+                dlg.finished = true;
             }
         }
         // Vorschaubild zur aktuellen Drehung
-        if let (Some(scan), Some(l)) = (&dlg.cur.scan, dlg.cur.layout) {
-            if dlg.cur.tex.as_ref().is_none_or(|t| t.0 != l.turn) {
-                let img = scan.small_turned(l.turn);
+        let turn = dlg.files[dlg.index].layout.map(|l| l.turn);
+        if let (Some(scan), Some(turn)) = (&dlg.view.scan, turn) {
+            if dlg.view.tex.as_ref().is_none_or(|t| t.0 != turn) {
+                let img = scan.small_turned(turn);
                 let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
-                dlg.cur.tex = Some((l.turn, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
+                dlg.view.tex = Some((turn, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
             }
         }
         let p = self.pal;
         let mut close = false;
         let mut again = false;
-        let mut skip = false;
+        let mut go: Option<usize> = None;
         let mut batch = false;
         let n = dlg.files.len();
         let multi = dlg.multi();
@@ -231,14 +365,14 @@ impl App {
                 ui.label(RichText::new(tr!("Cover-Scan zerlegen", "Split cover scan")).family(semibold()).size(20.0));
             });
 
-            // Stapel läuft
+            // Speichern läuft
             if let Some(b) = &dlg.batch {
-                ui.label(RichText::new(trf!("{} Scans werden gespeichert …", "Saving {} scans …", b.total)).size(13.0).color(p.muted));
+                ui.label(RichText::new(trf!("{} Scans werden zerlegt …", "Splitting {} scans …", b.total)).size(13.0).color(p.muted));
                 ui.add_space(10.0);
                 ui.add(egui::ProgressBar::new(b.got as f32 / b.total.max(1) as f32).text(format!("{} / {}", b.got, b.total)));
-                if let Some(path) = dlg.files.get(dlg.index + b.got) {
+                if let Some(e) = b.now.and_then(|i| dlg.files.get(i)) {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(file_name(path)).size(12.5).color(p.muted));
+                    ui.label(RichText::new(file_name(&e.path)).size(12.5).color(p.muted));
                 }
                 ui.add_space(10.0);
                 let stopping = b.cancel.load(Ordering::Relaxed);
@@ -251,28 +385,29 @@ impl App {
                 return;
             }
 
-            // Alle erledigt (mehrere Scans): Übersicht
-            if dlg.index >= n {
-                let saved = dlg.outcome.iter().filter(|o| matches!(o, Some(Outcome::Saved))).count();
-                ui.label(RichText::new(trf!("{} von {} Scans gespeichert", "{} of {} scans saved", saved, n)).size(13.0).color(p.muted));
+            // Übersicht nach dem Speichern
+            if dlg.finished {
+                let saved = dlg.files.iter().filter(|e| matches!(e.outcome, Some(Outcome::Saved))).count();
+                let marked = dlg.files.iter().filter(|e| e.marked).count();
+                ui.label(RichText::new(trf!("{} von {} markierten Scans zerlegt", "{} of {} marked scans split", saved, marked)).size(13.0).color(p.muted));
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    for (path, o) in dlg.files.iter().zip(&dlg.outcome) {
-                        let (icon, color, note) = match o {
+                    for e in &dlg.files {
+                        let (icon, color, note) = match &e.outcome {
                             Some(Outcome::Saved) => {
-                                let (a, b) = output_paths(path);
+                                let (a, b) = output_paths(&e.path);
                                 (ic::CHECK_CIRCLE, p.good, format!("→ {}, {}", file_name(&a), file_name(&b)))
                             }
-                            Some(Outcome::Failed(e)) => {
-                                let short = e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(e);
+                            Some(Outcome::Failed(err)) => {
+                                let short = err.strip_prefix(&format!("{}: ", e.path.display())).unwrap_or(err);
                                 (ic::WARNING, p.bad, short.to_string())
                             }
-                            Some(Outcome::Skipped) => (ic::MINUS_CIRCLE, p.muted, tr!("übersprungen", "skipped").to_string()),
-                            None => (ic::MINUS_CIRCLE, p.muted, tr!("nicht bearbeitet", "not processed").to_string()),
+                            None if e.marked => (ic::MINUS_CIRCLE, p.muted, tr!("angehalten", "stopped").to_string()),
+                            None => (ic::MINUS_CIRCLE, p.muted, tr!("nicht markiert", "not marked").to_string()),
                         };
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(icon).color(color));
-                            ui.label(RichText::new(file_name(path)).size(13.0));
+                            ui.label(RichText::new(file_name(&e.path)).size(13.0));
                             ui.add(egui::Label::new(RichText::new(note).size(12.5).color(p.muted)).truncate());
                         });
                     }
@@ -290,239 +425,216 @@ impl App {
                 return;
             }
 
-            let path = dlg.files[dlg.index].clone();
+            let index = dlg.index;
+            let path = dlg.files[index].path.clone();
             let (out_a, out_b) = output_paths(&path);
-            let sub = if multi { trf!("{}  ·  Scan {} von {}", "{}  ·  scan {} of {}", file_name(&path), dlg.index + 1, n) } else { file_name(&path) };
-            ui.label(RichText::new(sub).size(13.0).color(p.muted));
+            ui.label(RichText::new(file_name(&path)).size(13.0).color(p.muted));
             ui.add_space(8.0);
-            let cur = &mut dlg.cur;
-            if let Some(e) = &cur.error {
-                ui.label(RichText::new(format!("{}  {e}", ic::WARNING)).color(p.bad));
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if multi {
-                        if primary_button(ui, &p, tr!("Überspringen", "Skip"), true).clicked() {
-                            skip = true;
+
+            // Vorschau (oder Laden / Fehler) in fester Höhe, damit die Knöpfe beim Blättern stehen bleiben
+            let area = Vec2::new(720.0, 420.0);
+            let scan = dlg.view.scan.clone();
+            let entry = &mut dlg.files[index];
+            match (&dlg.view.error, &scan, entry.layout, &dlg.view.tex) {
+                (Some(err), ..) => {
+                    let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("{}  {}", ic::WARNING, err), FontId::proportional(13.0), p.bad);
+                }
+                (None, Some(scan), Some(layout), Some((_, tex))) => {
+                    let size = tex.size_vec2();
+                    let scale = (area.x / size.x).min(area.y / size.y);
+                    let (outer, _) = ui.allocate_exact_size(Vec2::new(area.x, size.y * scale), Sense::hover());
+                    let rect = Rect::from_center_size(outer.center(), size * scale);
+                    let resp = ui.interact(rect, ui.scope_id().with("cover-frames"), Sense::click_and_drag());
+                    let painter = ui.painter_at(outer);
+                    let mut rects = entry.rects(dlg.remove_spine).unwrap_or_else(|| layout.rects(dlg.remove_spine));
+                    let to_screen = |r: [f32; 4]| Rect::from_min_max(rect.lerp_inside(Vec2::new(r[0], r[1])), rect.lerp_inside(Vec2::new(r[2], r[3])));
+
+                    // Rahmen ziehen
+                    let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+                    let under = pointer.and_then(|pos| hit([to_screen(rects.back), to_screen(rects.front)], pos));
+                    if resp.drag_started() {
+                        if let (Some(pos), Some((which, edges))) = (resp.interact_pointer_pos(), under) {
+                            dlg.view.drag = Some(Drag { which, edges, start: rects, from: pos });
                         }
-                        if soft_button(ui, &p, tr!("Abbrechen", "Cancel")).clicked() {
-                            close = true;
+                    }
+                    if let (Some(d), Some(pos)) = (dlg.view.drag, resp.interact_pointer_pos()) {
+                        let delta = pos - d.from;
+                        let mut r = d.start;
+                        set(&mut r, d.which, dragged(get(&d.start, d.which), d.edges, delta.x / rect.width(), delta.y / rect.height()));
+                        if r != rects {
+                            rects = r;
+                            entry.manual = Some(r);
                         }
-                    } else if primary_button(ui, &p, tr!("Schließen", "Close"), true).clicked() {
-                        close = true;
+                    }
+                    if resp.drag_stopped() {
+                        dlg.view.drag = None;
+                    }
+                    let active = dlg.view.drag.map(|d| (d.which, d.edges)).or(under);
+                    if let Some((_, edges)) = active {
+                        ui.ctx().set_cursor_icon(cursor_for(edges));
+                    }
+
+                    // Bild abgedunkelt, die Rahmen hell
+                    let uv = |r: [f32; 4]| Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
+                    painter.image(tex.id(), rect, uv([0.0, 0.0, 1.0, 1.0]), Color32::WHITE);
+                    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(160));
+                    let (fw, fh) = scan.turned_size(layout.turn);
+                    for (which, r, out) in [(0usize, rects.back, &out_b), (1, rects.front, &out_a)] {
+                        let s = to_screen(r);
+                        painter.image(tex.id(), s, uv(r), Color32::WHITE);
+                        let hot = active.is_some_and(|a| a.0 == which);
+                        let color = if which == 1 { p.accent } else { p.good };
+                        painter.rect_stroke(s, CornerRadius::ZERO, Stroke::new(if hot { 2.5 } else { 1.5 }, color), egui::StrokeKind::Inside);
+                        for c in [s.left_top(), s.right_top(), s.left_bottom(), s.right_bottom(), s.center_top(), s.center_bottom(), s.left_center(), s.right_center()] {
+                            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(7.0)), CornerRadius::same(1), color);
+                        }
+                        let (rw, rh) = ((r[2] - r[0]) * fw as f32, (r[3] - r[1]) * fh as f32);
+                        let out_h = (OUT_WIDTH as f32 * rh / rw.max(1.0)).round();
+                        let label = if which == 1 { tr!("Vorderseite", "Front") } else { tr!("Rückseite", "Back") };
+                        let text = format!("{label} → {}  ·  {OUT_WIDTH} × {out_h}", file_name(out));
+                        let galley = painter.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
+                        let at = egui::pos2(s.center().x, s.top() + 18.0);
+                        let tr_ = Rect::from_center_size(at, galley.size() + Vec2::new(12.0, 6.0));
+                        painter.rect_filled(tr_, CornerRadius::same(4), Color32::from_black_alpha(180));
+                        painter.galley(tr_.min + Vec2::new(6.0, 3.0), galley, Color32::WHITE);
+                    }
+                }
+                _ => {
+                    let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr!("Scan wird geladen …", "Loading scan …"), FontId::proportional(13.0), p.muted);
+                }
+            }
+
+            // Blättern, Markieren, Rücken
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if multi {
+                    if soft_button(ui, &p, ic::CARET_LEFT).on_hover_text(tr!("Vorheriger Scan", "Previous scan")).clicked() && index > 0 {
+                        go = Some(index - 1);
+                    }
+                    ui.label(RichText::new(format!("{} / {}", index + 1, n)).size(13.0));
+                    if soft_button(ui, &p, ic::CARET_RIGHT).on_hover_text(tr!("Nächster Scan", "Next scan")).clicked() && index + 1 < n {
+                        go = Some(index + 1);
+                    }
+                    ui.add_space(12.0);
+                    let mut on = dlg.files[index].marked;
+                    if check(ui, &p, &mut on, tr!("Diesen Scan zerlegen", "Split this scan")) {
+                        dlg.files[index].marked = on;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut on = dlg.remove_spine;
+                    if check(ui, &p, &mut on, tr!("Rücken entfernen", "Remove spine")) {
+                        dlg.remove_spine = on;
+                        // Die Rahmen des angezeigten Scans folgen der Einstellung
+                        dlg.files[index].manual = None;
                     }
                 });
-                return;
+            });
+            ui.add_space(4.0);
+            let hint = if multi {
+                tr!(
+                    "Rahmen an Kanten und Ecken ziehen, um den Ausschnitt anzupassen, oder in der Mitte fassen und verschieben. Markierte Scans, die du nicht angesehen hast, werden mit der automatischen Erkennung zerlegt.",
+                    "Drag a frame's edges or corners to adjust it, or grab its middle to move it. Marked scans you have not looked at are split using automatic detection."
+                )
+            } else {
+                tr!(
+                    "Rahmen an Kanten und Ecken ziehen, um den Ausschnitt anzupassen, oder in der Mitte fassen und verschieben.",
+                    "Drag a frame's edges or corners to adjust it, or grab its middle to move it."
+                )
+            };
+            ui.label(RichText::new(hint).size(12.5).color(p.muted));
+            let marked: Vec<&Entry> = dlg.files.iter().filter(|e| e.marked).collect();
+            let existing = marked
+                .iter()
+                .filter(|e| {
+                    let (a, b) = output_paths(&e.path);
+                    a.exists() || b.exists()
+                })
+                .count();
+            if existing > 0 {
+                ui.add_space(4.0);
+                let text = if multi {
+                    trf!("{}  Bei {} markierten Scans gibt es die Zieldateien schon; sie werden überschrieben.", "{}  {} marked scans already have target files; they will be overwritten.", ic::WARNING, existing)
+                } else {
+                    trf!("{}  {} / {} gibt es schon und wird überschrieben.", "{}  {} / {} already exists and will be overwritten.", ic::WARNING, file_name(&out_a), file_name(&out_b))
+                };
+                ui.label(RichText::new(text).size(12.5).color(p.warn));
             }
-            let (Some(scan), Some(layout), Some((_, tex))) = (cur.scan.clone(), cur.layout.as_mut(), cur.tex.as_ref()) else {
-                ui.label(RichText::new(tr!("Scan wird geladen …", "Loading scan …")).color(p.muted));
-                ui.add_space(6.0);
-                ui.spinner();
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let count = marked.len();
+            ui.add_space(10.0);
+            let ready = dlg.view.scan.is_some();
+            ui.horizontal(|ui| {
+                if soft_button(ui, &p, &trf!("{}  Um 180° drehen", "{}  Turn by 180°", ic::ARROW_CLOCKWISE)).clicked() && ready {
+                    if let (Some(s), Some(l)) = (&dlg.view.scan, dlg.files[index].layout) {
+                        dlg.files[index].layout = Some(s.detect_turned(l.turn + 2));
+                        dlg.files[index].manual = None;
+                    }
+                }
+                if soft_button(ui, &p, &trf!("{}  Neu erkennen", "{}  Detect again", ic::ARROWS_CLOCKWISE)).clicked() && ready {
+                    if let (Some(s), Some(l)) = (&dlg.view.scan, dlg.files[index].layout) {
+                        dlg.files[index].layout = Some(s.detect_turned(l.turn));
+                        dlg.files[index].manual = None;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if multi { trf!("{} Scans zerlegen", "Split {} scans", count) } else { tr!("Speichern", "Save").to_string() };
+                    let can = count > 0 && (multi || ready);
+                    if primary_button(ui, &p, &label, can).clicked() && can {
+                        batch = true;
+                    }
                     if soft_button(ui, &p, tr!("Abbrechen", "Cancel")).clicked() {
                         close = true;
                     }
                 });
-                return;
-            };
-
-            // Vorschau: Rand abgedunkelt, Rücken schraffiert, Kanten zum Ziehen
-            let size = tex.size_vec2();
-            let scale = (720.0 / size.x).min(420.0 / size.y);
-            let (rect, resp) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
-            let painter = ui.painter_at(rect);
-            painter.image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            let x_of = |f: f32| rect.left() + f * rect.width();
-            let y_of = |f: f32| rect.top() + f * rect.height();
-            let shade = Color32::from_black_alpha(150);
-            let c = layout.crop;
-            for r in [
-                Rect::from_min_max(rect.min, egui::pos2(rect.right(), y_of(c[1]))),
-                Rect::from_min_max(egui::pos2(rect.left(), y_of(c[3])), rect.max),
-                Rect::from_min_max(egui::pos2(rect.left(), y_of(c[1])), egui::pos2(x_of(c[0]), y_of(c[3]))),
-                Rect::from_min_max(egui::pos2(x_of(c[2]), y_of(c[1])), egui::pos2(rect.right(), y_of(c[3]))),
-            ] {
-                painter.rect_filled(r, CornerRadius::ZERO, shade);
-            }
-            let spine = Rect::from_min_max(egui::pos2(x_of(layout.spine.0), y_of(c[1])), egui::pos2(x_of(layout.spine.1), y_of(c[3])));
-            if dlg.remove_spine {
-                painter.rect_filled(spine, CornerRadius::ZERO, Color32::from_black_alpha(170));
-            } else {
-                // Rücken bleibt: geteilt wird in seiner Mitte
-                let mx = spine.center().x;
-                painter.line_segment([egui::pos2(mx, spine.top()), egui::pos2(mx, spine.bottom())], Stroke::new(1.5, Color32::WHITE));
-            }
-            for (k, f) in [layout.spine.0, layout.spine.1].into_iter().enumerate() {
-                let hot = cur.drag == Some(k as u8);
-                painter.line_segment([egui::pos2(x_of(f), y_of(c[1])), egui::pos2(x_of(f), y_of(c[3]))], Stroke::new(if hot { 3.0 } else { 2.0 }, p.accent));
-            }
-            let tag = |x0: f32, x1: f32, text: String| {
-                let at = egui::pos2((x_of(x0) + x_of(x1)) / 2.0, y_of(c[1]) + 16.0);
-                let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
-                let r = Rect::from_center_size(at, galley.size() + Vec2::new(12.0, 6.0));
-                painter.rect_filled(r, CornerRadius::same(4), Color32::from_black_alpha(170));
-                painter.galley(r.min + Vec2::new(6.0, 3.0), galley, Color32::WHITE);
-            };
-            tag(c[0], layout.spine.0, trf!("Rückseite → {}", "Back → {}", file_name(&out_b)));
-            tag(layout.spine.1, c[2], trf!("Vorderseite → {}", "Front → {}", file_name(&out_a)));
-            if dlg.remove_spine {
-                painter.text(
-                    egui::pos2(spine.center().x, spine.bottom() - 8.0),
-                    Align2::CENTER_BOTTOM,
-                    tr!("Rücken", "Spine"),
-                    FontId::proportional(11.0),
-                    Color32::from_white_alpha(200),
-                );
-            }
-            // Rückenkanten ziehen
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let f = ((pos.x - rect.left()) / rect.width()).clamp(c[0], c[2]);
-                if resp.drag_started() {
-                    let d0 = (x_of(layout.spine.0) - pos.x).abs();
-                    let d1 = (x_of(layout.spine.1) - pos.x).abs();
-                    cur.drag = (d0.min(d1) < 14.0).then_some(if d0 <= d1 { 0 } else { 1 });
-                }
-                match cur.drag {
-                    Some(0) => layout.spine.0 = f.min(layout.spine.1 - 0.002),
-                    Some(1) => layout.spine.1 = f.max(layout.spine.0 + 0.002),
-                    _ => {}
-                }
-                if cur.drag.is_some() {
-                    cur.result = None;
-                }
-            }
-            if resp.drag_stopped() {
-                cur.drag = None;
-            }
-            let near = resp.hover_pos().is_some_and(|pos| (x_of(layout.spine.0) - pos.x).abs() < 14.0 || (x_of(layout.spine.1) - pos.x).abs() < 14.0);
-            if near || cur.drag.is_some() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(trf!(
-                    "Rückseite links, Vorderseite rechts. Steht das Cover auf dem Kopf, um 180° drehen. Die Rückenkanten lassen sich mit der Maus verschieben. Beide Seiten werden {} Pixel breit gespeichert.",
-                    "Back on the left, front on the right. If the cover is upside down, turn it by 180°. Drag the spine edges with the mouse. Both sides are saved {} pixels wide.",
-                    OUT_WIDTH
-                ))
-                .size(12.5)
-                .color(p.muted),
-            );
-            let busy = cur.saving.is_some();
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let mut on = dlg.remove_spine;
-                if check(ui, &p, &mut on, tr!("Rücken entfernen", "Remove spine")) && !busy {
-                    dlg.remove_spine = on;
-                    cur.result = None;
-                }
-            });
-            let exists = out_a.exists() || out_b.exists();
-            match &cur.result {
-                Some(Ok((a, b))) => {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(trf!("{}  Gespeichert: {} und {}", "{}  Saved: {} and {}", ic::CHECK_CIRCLE, file_name(a), file_name(b))).color(p.good));
-                }
-                Some(Err(e)) => {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{}  {e}", ic::WARNING)).color(p.bad));
-                }
-                None if exists => {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(trf!("{}  {} / {} gibt es schon und wird überschrieben.", "{}  {} / {} already exists and will be overwritten.", ic::WARNING, file_name(&out_a), file_name(&out_b))).size(12.5).color(p.warn));
-                }
-                None => {}
-            }
-            let rest = n - dlg.index;
-            if multi && rest > 1 {
-                let existing = dlg.files[dlg.index..].iter().filter(|f| {
-                    let (a, b) = output_paths(f);
-                    a.exists() || b.exists()
-                });
-                let existing = existing.count();
-                ui.add_space(6.0);
-                let mut text = trf!(
-                    "„Alle {} speichern“ nimmt für diesen Scan die Einstellungen oben, für die übrigen die automatische Erkennung.",
-                    "“Save all {}” uses the settings above for this scan and automatic detection for the rest.",
-                    rest
-                );
-                if existing > 0 {
-                    text += &trf!(" Bei {} davon gibt es die Zieldateien schon; sie werden überschrieben.", " {} of them already have target files; they will be overwritten.", existing);
-                }
-                ui.label(RichText::new(text).size(12.5).color(p.muted));
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if soft_button(ui, &p, &trf!("{}  Um 180° drehen", "{}  Turn by 180°", ic::ARROW_CLOCKWISE)).clicked() && !busy {
-                    *layout = scan.detect_turned(layout.turn + 2);
-                    cur.result = None;
-                }
-                if soft_button(ui, &p, &trf!("{}  Neu erkennen", "{}  Detect again", ic::ARROWS_CLOCKWISE)).clicked() && !busy {
-                    *layout = scan.detect_turned(layout.turn);
-                    cur.result = None;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let done = !multi && matches!(cur.result, Some(Ok(_)));
-                    if done {
-                        if primary_button(ui, &p, tr!("Schließen", "Close"), true).clicked() {
-                            close = true;
-                        }
-                        if soft_button(ui, &p, &trf!("{}  Weitere Scans …", "{}  More scans …", ic::IMAGES)).clicked() {
-                            close = true;
-                            again = true;
-                        }
-                    } else {
-                        let label = if busy { tr!("Wird gespeichert …", "Saving …") } else { tr!("Speichern", "Save") };
-                        if primary_button(ui, &p, label, !busy).clicked() && !busy {
-                            let (tx, rx) = channel();
-                            let (s2, l2, p2, ctx2, spine) = (scan.clone(), *layout, path.clone(), ui.ctx().clone(), dlg.remove_spine);
-                            std::thread::spawn(move || {
-                                let _ = tx.send(save(&s2, &l2, &p2, spine));
-                                ctx2.request_repaint();
-                            });
-                            cur.saving = Some(rx);
-                        }
-                        if multi && rest > 1 && soft_button(ui, &p, &trf!("Alle {} speichern", "Save all {}", rest)).clicked() && !busy {
-                            batch = true;
-                        }
-                        if multi && soft_button(ui, &p, tr!("Überspringen", "Skip")).clicked() && !busy {
-                            skip = true;
-                        }
-                        if soft_button(ui, &p, tr!("Abbrechen", "Cancel")).clicked() && !busy {
-                            close = true;
-                        }
-                    }
-                });
             });
         });
-        if skip {
-            if dlg.outcome[dlg.index].is_none() {
-                dlg.outcome[dlg.index] = Some(match dlg.cur.error.take() {
-                    Some(e) => Outcome::Failed(e),
-                    None => Outcome::Skipped,
-                });
-            }
-            dlg.advance(ctx);
+        if let Some(i) = go {
+            dlg.go(ctx, i);
         }
         if batch {
             dlg.start_batch(ctx);
-        }
-        // Abbrechen mitten in einer Reihe: erst die Übersicht zeigen, wenn schon etwas gespeichert ist
-        if close && !again && multi && dlg.index < n && dlg.outcome.iter().any(|o| matches!(o, Some(Outcome::Saved))) {
-            close = false;
-            dlg.index = n;
-            dlg.cur = Current::empty();
         }
         let remove_spine = dlg.remove_spine;
         if !close {
             self.cover = Some(dlg);
         }
         if again {
-            self.open_cover_split(ctx);
-            if let Some(d) = &mut self.cover {
-                d.remove_spine = remove_spine;
-            }
+            self.open_cover_split(ctx, remove_spine);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edges_resize_and_middle_moves() {
+        let r = [0.1, 0.1, 0.5, 0.9];
+        // Rechte Kante nach rechts, untere nach oben
+        let d = dragged(r, 4 | 8, 0.2, -0.1);
+        assert!(d.iter().zip([0.1, 0.1, 0.7, 0.8]).all(|(a, b)| (a - b).abs() < 1e-6), "{d:?}");
+        // Linke Kante nicht über die rechte hinaus
+        let l = dragged(r, 1, 0.9, 0.0);
+        assert!((l[0] - (0.5 - MIN_SIDE)).abs() < 1e-6, "{l:?}");
+        // Verschieben bleibt im Bild und behält die Größe
+        let m = dragged(r, 0, 0.8, 0.0);
+        assert!((m[2] - 1.0).abs() < 1e-6 && (m[0] - 0.6).abs() < 1e-6, "{m:?}");
+    }
+
+    #[test]
+    fn hit_prefers_edges_of_the_frame_under_the_pointer() {
+        let back = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 200.0));
+        let front = Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 200.0));
+        // Gemeinsame Kante: links davon gehört sie zur Rückseite, rechts zur Vorderseite
+        assert_eq!(hit([back, front], egui::pos2(98.0, 100.0)), Some((0, 4)));
+        assert_eq!(hit([back, front], egui::pos2(102.0, 100.0)), Some((1, 1)));
+        // Ecke
+        assert_eq!(hit([back, front], egui::pos2(197.0, 198.0)), Some((1, 4 | 8)));
+        // Mitte: verschieben; weit weg: nichts
+        assert_eq!(hit([back, front], egui::pos2(50.0, 100.0)), Some((0, 0)));
+        assert_eq!(hit([back, front], egui::pos2(300.0, 100.0)), None);
     }
 }

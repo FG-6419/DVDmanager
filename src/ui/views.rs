@@ -177,7 +177,7 @@ impl App {
                         )
                         .clicked()
                         {
-                            self.open_cover_split(ctx);
+                            self.open_cover_split(ctx, true);
                         }
                         if has_disc {
                             let full = self.disc.as_ref().map(|d| d.analysed_full).unwrap_or(false);

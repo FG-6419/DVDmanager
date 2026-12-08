@@ -26,6 +26,29 @@ pub struct CoverLayout {
     pub spine: (f32, f32),
 }
 
+/// Ausschnitte von Rück- und Vorderseite im gedrehten Scan: links, oben, rechts, unten
+/// als Anteile von Breite bzw. Höhe (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoverRects {
+    pub back: [f32; 4],
+    pub front: [f32; 4],
+}
+
+impl CoverLayout {
+    /// Rahmen aus der Erkennung. Mit `remove_spine` endet die Rückseite an der linken und
+    /// beginnt die Vorderseite an der rechten Rückenkante, sonst stoßen beide in der Mitte
+    /// des Rückens aneinander.
+    pub fn rects(&self, remove_spine: bool) -> CoverRects {
+        let [l, t, r, b] = self.crop;
+        let (mut a, mut z) = self.spine;
+        if !remove_spine {
+            a = (a + z) / 2.0;
+            z = a;
+        }
+        CoverRects { back: [l, t, a, b], front: [z, t, r, b] }
+    }
+}
+
 /// Scan in voller Größe und eine kleine Arbeitskopie (für Erkennung und Vorschau).
 pub struct CoverScan {
     pub full: RgbImage,
@@ -72,23 +95,33 @@ impl CoverScan {
     /// Mit `remove_spine` fällt der Rücken weg, sonst wird in seiner Mitte geteilt
     /// (jede Seite behält ihre Hälfte).
     pub fn split(&self, layout: &CoverLayout, width: u32, remove_spine: bool) -> (RgbImage, RgbImage) {
-        let img = rotate(&self.full, layout.turn);
+        self.cut(layout.turn, &layout.rects(remove_spine), width)
+    }
+
+    /// Größe des Scans in voller Auflösung, in der Lage `turn`.
+    pub fn turned_size(&self, turn: u8) -> (u32, u32) {
+        let (w, h) = self.full.dimensions();
+        if turn % 2 == 1 {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    /// Vorder- und Rückseite aus frei gesetzten Rahmen, auf `width` Pixel Breite gebracht.
+    pub fn cut(&self, turn: u8, rects: &CoverRects, width: u32) -> (RgbImage, RgbImage) {
+        let img = rotate(&self.full, turn);
         let (w, h) = img.dimensions();
         let px = |f: f32, n: u32| ((f.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
-        let (x0, y0, x1, y1) = (px(layout.crop[0], w), px(layout.crop[1], h), px(layout.crop[2], w), px(layout.crop[3], h));
-        let (mut a, mut b) = (px(layout.spine.0, w).clamp(x0, x1), px(layout.spine.1, w).clamp(x0, x1));
-        if !remove_spine {
-            a = (a + b) / 2;
-            b = a;
-        }
-        let part = |from: u32, to: u32| -> RgbImage {
-            let cw = to.saturating_sub(from).max(1);
-            let ch = y1.saturating_sub(y0).max(1);
-            let piece = imageops::crop_imm(&img, from.min(w - 1), y0.min(h - 1), cw, ch).to_image();
+        let part = |r: [f32; 4]| -> RgbImage {
+            let (x0, y0) = (px(r[0], w).min(w - 1), px(r[1], h).min(h - 1));
+            let cw = px(r[2], w).saturating_sub(x0).max(1);
+            let ch = px(r[3], h).saturating_sub(y0).max(1);
+            let piece = imageops::crop_imm(&img, x0, y0, cw, ch).to_image();
             let nh = ((ch as f64 * width as f64 / cw as f64).round() as u32).max(1);
             imageops::resize(&piece, width, nh, FilterType::Lanczos3)
         };
-        (part(b, x1), part(x0, a))
+        (part(rects.front), part(rects.back))
     }
 }
 
@@ -110,8 +143,8 @@ pub fn output_paths(scan: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// Zerlegt und speichert; liefert die Pfade (vorn, hinten).
-pub fn save(scan: &CoverScan, layout: &CoverLayout, src: &Path, remove_spine: bool) -> Result<(PathBuf, PathBuf), String> {
-    let (front, back) = scan.split(layout, OUT_WIDTH, remove_spine);
+pub fn save(scan: &CoverScan, turn: u8, rects: &CoverRects, src: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let (front, back) = scan.cut(turn, rects, OUT_WIDTH);
     let (pa, pb) = output_paths(src);
     write_jpeg(&front, &pa)?;
     write_jpeg(&back, &pb)?;
@@ -295,6 +328,18 @@ mod tests {
         };
         assert!(red(&back, 98), "Rücken am rechten Rand der Rückseite");
         assert!(red(&front, 1), "Rücken am linken Rand der Vorderseite");
+    }
+
+    #[test]
+    fn free_rects_are_cut() {
+        let scan = CoverScan::from_image(sample());
+        let (w, h) = (586.0, 396.0);
+        // Vorderseite: 200 × 100 px, Rückseite: 100 × 200 px
+        let rects = CoverRects { back: [30.0 / w, 20.0 / h, 130.0 / w, 220.0 / h], front: [320.0 / w, 20.0 / h, 520.0 / w, 120.0 / h] };
+        let (front, back) = scan.cut(0, &rects, 100);
+        assert_eq!((front.width(), front.height()), (100, 50));
+        assert_eq!((back.width(), back.height()), (100, 200));
+        assert!(back.pixels().all(|p| p[2] > p[1]), "hinten blau");
     }
 
     #[test]
