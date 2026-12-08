@@ -166,6 +166,19 @@ impl App {
                         {
                             self.open_file_check(ctx);
                         }
+                        if style::icon_button(
+                            ui,
+                            &p,
+                            ic::IMAGES,
+                            tr!(
+                                "Cover-Scan zerlegen: ein gescanntes, aufgeklapptes Cover in Vorder- und Rückseite teilen, drehen und je 1000 Pixel breit speichern (Name_a, Name_b)",
+                                "Split cover scan: divide a scanned, unfolded cover into front and back, turn it and save each 1000 pixels wide (Name_a, Name_b)"
+                            ),
+                        )
+                        .clicked()
+                        {
+                            self.open_cover_split(ctx);
+                        }
                         if has_disc {
                             let full = self.disc.as_ref().map(|d| d.analysed_full).unwrap_or(false);
                             let tip = if full {

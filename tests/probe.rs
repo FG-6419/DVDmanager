@@ -206,3 +206,21 @@ fn probe_stereo_export() {
     }
 }
 
+/// Cover-Scan zerlegen (DVDMANAGER_COVER=Scan, PROBE_OUT=Ordner für die Ergebnisse).
+#[test]
+#[ignore]
+fn probe_cover() {
+    use discslim::engine::cover::{CoverScan, OUT_WIDTH};
+    let Ok(path) = std::env::var("DVDMANAGER_COVER") else { return };
+    let out = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap());
+    let t = std::time::Instant::now();
+    let scan = CoverScan::load(std::path::Path::new(&path)).unwrap();
+    println!("geladen in {:?}", t.elapsed());
+    let l = scan.detect();
+    println!("Aufteilung {l:?}");
+    let t = std::time::Instant::now();
+    let (a, b) = scan.split(&l, OUT_WIDTH);
+    println!("zerlegt in {:?}: vorn {}x{}, hinten {}x{}", t.elapsed(), a.width(), a.height(), b.width(), b.height());
+    a.save(out.join("vorn.png")).unwrap();
+    b.save(out.join("hinten.png")).unwrap();
+}

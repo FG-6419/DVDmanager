@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod audiofade;
+pub mod cover;
 pub mod author;
 pub mod backup;
 pub mod batch;

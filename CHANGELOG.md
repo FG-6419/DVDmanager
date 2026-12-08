@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.075 · 2026-12-08 13:48
+
+- Neu: „Cover-Scan zerlegen“ (Bilder-Symbol oben rechts). Ein gescanntes, aufgeklapptes DVD-Cover wird liegend gedreht (hochkant gescannt: im Uhrzeigersinn), vom weißen Scannerrand befreit und am Rücken in Rück- und Vorderseite geteilt. Die Rückenkanten werden über die Farbkanten nahe der Mitte gesucht (sonst nach Maß: 14 von 273 mm) und lassen sich in der Vorschau mit der Maus verschieben; „Um 180° drehen“ hilft, wenn das Cover auf dem Kopf steht. Beide Seiten werden 1000 Pixel breit als JPEG neben dem Scan gespeichert: „Name_a.jpg“ (Vorderseite) und „Name_b.jpg“ (Rückseite).
+
 ## 1.0.074 · 2026-12-06 12:17
 
 - Ton nur von einer Seite: „Links auf beide“ / „Rechts auf beide“ gibt es jetzt auch für MPEG-Ton (Layer II, 48 kHz, Stereo). Beim Export wird der Ton mit Decoder und Encoder von Windows bei gleicher Datenrate neu kodiert; jeder Rahmen ersetzt den alten an derselben Stelle, Bild und Ton bleiben auf den Abtastwert genau beisammen.

@@ -1,6 +1,7 @@
 //! Die Anwendung: Zustand, Hintergrundarbeiten und der Bildaufbau je Frame.
 
 mod check;
+mod cover;
 mod dialogs;
 mod preview;
 mod queue;
@@ -386,6 +387,7 @@ pub struct App {
     scene_dlg: Option<scenes::SceneDialog>,
     /// „Datei prüfen“: laufende Prüfung bzw. ihr Bericht
     file_check: Option<check::FileCheck>,
+    cover: Option<cover::CoverDialog>,
     /// Zuletzt gewählte Orte in dieser Sitzung (zum Laden bzw. Speichern)
     last_load_dir: Option<PathBuf>,
     last_save_dir: Option<PathBuf>,
@@ -578,6 +580,7 @@ impl App {
             queue_open: false,
             scene_dlg: None,
             file_check: None,
+            cover: None,
             last_load_dir: None,
             last_save_dir: None,
             last_project_dir: None,
@@ -1272,6 +1275,12 @@ impl App {
                 }
                 // Wie die Zeitleiste: Drücken, 12 Bilder (etwa 0,15 s) später Loslassen
                 self.preview.strip_click_for_test(9_100.0, n == 132);
+            }
+            // „Cover-Scan zerlegen“ mit dem Scan aus DISCSLIM_COVER
+            ("cover", 5) => {
+                if let Ok(f) = std::env::var("DISCSLIM_COVER") {
+                    self.start_cover_split(ctx, PathBuf::from(f));
+                }
             }
             ("filecheck", 5) => {
                 // „Datei prüfen“ mit den Dateien aus DISCSLIM_CHECK (durch | getrennt)
