@@ -447,16 +447,20 @@ impl App {
                     let scale = (area.x / size.x).min(area.y / size.y);
                     let (outer, _) = ui.allocate_exact_size(Vec2::new(area.x, size.y * scale), Sense::hover());
                     let rect = Rect::from_center_size(outer.center(), size * scale);
-                    let resp = ui.interact(rect, ui.scope_id().with("cover-frames"), Sense::click_and_drag());
+                    // Etwas größer als das Bild, damit Kanten am Bildrand auch von außen zu fassen sind
+                    let resp = ui.interact(rect.expand(GRAB), ui.scope_id().with("cover-frames"), Sense::click_and_drag());
                     let painter = ui.painter_at(outer);
                     let mut rects = entry.rects(dlg.remove_spine).unwrap_or_else(|| layout.rects(dlg.remove_spine));
                     let to_screen = |r: [f32; 4]| Rect::from_min_max(rect.lerp_inside(Vec2::new(r[0], r[1])), rect.lerp_inside(Vec2::new(r[2], r[3])));
 
                     // Rahmen ziehen
-                    let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
-                    let under = pointer.and_then(|pos| hit([to_screen(rects.back), to_screen(rects.front)], pos));
+                    let screen = [to_screen(rects.back), to_screen(rects.front)];
+                    let under = resp.hover_pos().and_then(|pos| hit(screen, pos));
                     if resp.drag_started() {
-                        if let (Some(pos), Some((which, edges))) = (resp.interact_pointer_pos(), under) {
+                        // Maßgeblich ist, wo die Taste gedrückt wurde: egui meldet das Ziehen erst
+                        // nach ein paar Pixeln Bewegung, dann wäre der Zeiger schon von der Kante weg.
+                        let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+                        if let Some((pos, (which, edges))) = origin.and_then(|pos| hit(screen, pos).map(|h| (pos, h))) {
                             dlg.view.drag = Some(Drag { which, edges, start: rects, from: pos });
                         }
                     }

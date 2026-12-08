@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.079 · 2026-12-08 18:03
+
+- Cover-Scan zerlegen: Beim Fassen einer Rahmenkante wurde manchmal der ganze Rahmen verschoben, vor allem an der rechten Kante am Bildrand. Das Ziehen wird erst nach ein paar Pixeln Bewegung gemeldet; bis dahin war der Zeiger schon von der Kante weg in den Rahmen gerutscht. Jetzt zählt die Stelle, an der die Maustaste gedrückt wurde. Kanten am Bildrand lassen sich zusätzlich auch knapp außerhalb des Bildes fassen.
+
 ## 1.0.078 · 2026-12-08 17:35
 
 - Cover-Scan zerlegen: Die Vorschau ist etwa 50 % größer (bis 1080 × 630 Punkte; auf kleineren Bildschirmen passt sie sich an), der Dialog entsprechend breiter.
