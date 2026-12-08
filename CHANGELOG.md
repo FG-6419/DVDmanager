@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.078 · 2026-12-08 17:35
+
+- Cover-Scan zerlegen: Die Vorschau ist etwa 50 % größer (bis 1080 × 630 Punkte; auf kleineren Bildschirmen passt sie sich an), der Dialog entsprechend breiter.
+- Cover-Scan zerlegen: Hinweis zum Überschreiben bei genau einem Scan in der Einzahl.
+
 ## 1.0.077 · 2026-12-08 16:48
 
 - Cover-Scan zerlegen: Rück- und Vorderseite sind in der Vorschau je mit einem Rahmen markiert (grün hinten, blau vorn). Die Rahmen lassen sich an Kanten und Ecken in der Größe ändern und in der Mitte gefasst verschieben, um den Ausschnitt anzupassen. Außerhalb der Rahmen ist der Scan abgedunkelt. Jeder Rahmen zeigt Zieldatei und Größe der gespeicherten Seite. „Neu erkennen“, „Um 180° drehen“ und „Rücken entfernen“ setzen die Rahmen des angezeigten Scans auf die Erkennung zurück.

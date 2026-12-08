@@ -359,7 +359,10 @@ impl App {
         let mut batch = false;
         let n = dlg.files.len();
         let multi = dlg.multi();
-        modal(ctx, &p, "coverscan", 760.0, |ui| {
+        // Vorschau bis 1080 × 630, auf kleineren Bildschirmen entsprechend kleiner
+        let screen = ctx.content_rect().size();
+        let area = Vec2::new((screen.x - 120.0).clamp(480.0, 1080.0), (screen.y - 360.0).clamp(280.0, 630.0));
+        modal(ctx, &p, "coverscan", area.x + 40.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(ic::IMAGES).size(24.0).color(p.accent));
                 ui.label(RichText::new(tr!("Cover-Scan zerlegen", "Split cover scan")).family(semibold()).size(20.0));
@@ -432,7 +435,6 @@ impl App {
             ui.add_space(8.0);
 
             // Vorschau (oder Laden / Fehler) in fester Höhe, damit die Knöpfe beim Blättern stehen bleiben
-            let area = Vec2::new(720.0, 420.0);
             let scan = dlg.view.scan.clone();
             let entry = &mut dlg.files[index];
             match (&dlg.view.error, &scan, entry.layout, &dlg.view.tex) {
@@ -555,7 +557,9 @@ impl App {
                 .count();
             if existing > 0 {
                 ui.add_space(4.0);
-                let text = if multi {
+                let text = if multi && existing == 1 {
+                    trf!("{}  Bei einem markierten Scan gibt es die Zieldateien schon; sie werden überschrieben.", "{}  One marked scan already has target files; they will be overwritten.", ic::WARNING)
+                } else if multi {
                     trf!("{}  Bei {} markierten Scans gibt es die Zieldateien schon; sie werden überschrieben.", "{}  {} marked scans already have target files; they will be overwritten.", ic::WARNING, existing)
                 } else {
                     trf!("{}  {} / {} gibt es schon und wird überschrieben.", "{}  {} / {} already exists and will be overwritten.", ic::WARNING, file_name(&out_a), file_name(&out_b))
