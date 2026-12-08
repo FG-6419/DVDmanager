@@ -1168,7 +1168,7 @@ impl App {
         #[cfg(debug_assertions)]
         let wait = if self.dev_state.as_deref().is_some_and(|s| s.starts_with("timeline") || s == "seekclick") {
             400
-        } else if self.dev_state.as_deref() == Some("holdfwd") {
+        } else if matches!(self.dev_state.as_deref(), Some("holdfwd" | "coverbatch")) {
             std::env::var("DISCSLIM_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500)
         } else { 120 };
         #[cfg(not(debug_assertions))]
@@ -1277,11 +1277,16 @@ impl App {
                 self.preview.strip_click_for_test(9_100.0, n == 132);
             }
             // „Cover-Scan zerlegen“ mit dem Scan aus DISCSLIM_COVER
-            ("cover", 5) => {
+            ("cover" | "coverbatch", 5) => {
+                // (mehrere Scans durch | getrennt; DISCSLIM_SPINE=0 lässt den Rücken stehen)
                 if let Ok(f) = std::env::var("DISCSLIM_COVER") {
-                    self.start_cover_split(ctx, PathBuf::from(f));
+                    let files = f.split('|').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+                    let remove = std::env::var("DISCSLIM_SPINE").map_or(true, |v| v != "0");
+                    self.start_cover_split(ctx, files, remove);
                 }
             }
+            // „coverbatch“: wie „cover“, dann „Alle speichern“ (schreibt neben die Scans!)
+            ("coverbatch", 90) => self.dev_cover_batch(ctx),
             ("filecheck", 5) => {
                 // „Datei prüfen“ mit den Dateien aus DISCSLIM_CHECK (durch | getrennt)
                 let files: Vec<PathBuf> = std::env::var("DISCSLIM_CHECK").unwrap_or_default().split('|').filter(|s| !s.is_empty()).map(PathBuf::from).collect();

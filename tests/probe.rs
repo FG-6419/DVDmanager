@@ -219,7 +219,7 @@ fn probe_cover() {
     let l = scan.detect();
     println!("Aufteilung {l:?}");
     let t = std::time::Instant::now();
-    let (a, b) = scan.split(&l, OUT_WIDTH);
+    let (a, b) = scan.split(&l, OUT_WIDTH, true);
     println!("zerlegt in {:?}: vorn {}x{}, hinten {}x{}", t.elapsed(), a.width(), a.height(), b.width(), b.height());
     a.save(out.join("vorn.png")).unwrap();
     b.save(out.join("hinten.png")).unwrap();

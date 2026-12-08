@@ -69,12 +69,18 @@ impl CoverScan {
     }
 
     /// Vorder- und Rückseite in voller Auflösung, auf `width` Pixel Breite gebracht.
-    pub fn split(&self, layout: &CoverLayout, width: u32) -> (RgbImage, RgbImage) {
+    /// Mit `remove_spine` fällt der Rücken weg, sonst wird in seiner Mitte geteilt
+    /// (jede Seite behält ihre Hälfte).
+    pub fn split(&self, layout: &CoverLayout, width: u32, remove_spine: bool) -> (RgbImage, RgbImage) {
         let img = rotate(&self.full, layout.turn);
         let (w, h) = img.dimensions();
         let px = |f: f32, n: u32| ((f.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
         let (x0, y0, x1, y1) = (px(layout.crop[0], w), px(layout.crop[1], h), px(layout.crop[2], w), px(layout.crop[3], h));
-        let (a, b) = (px(layout.spine.0, w).clamp(x0, x1), px(layout.spine.1, w).clamp(x0, x1));
+        let (mut a, mut b) = (px(layout.spine.0, w).clamp(x0, x1), px(layout.spine.1, w).clamp(x0, x1));
+        if !remove_spine {
+            a = (a + b) / 2;
+            b = a;
+        }
         let part = |from: u32, to: u32| -> RgbImage {
             let cw = to.saturating_sub(from).max(1);
             let ch = y1.saturating_sub(y0).max(1);
@@ -104,8 +110,8 @@ pub fn output_paths(scan: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// Zerlegt und speichert; liefert die Pfade (vorn, hinten).
-pub fn save(scan: &CoverScan, layout: &CoverLayout, src: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let (front, back) = scan.split(layout, OUT_WIDTH);
+pub fn save(scan: &CoverScan, layout: &CoverLayout, src: &Path, remove_spine: bool) -> Result<(PathBuf, PathBuf), String> {
+    let (front, back) = scan.split(layout, OUT_WIDTH, remove_spine);
     let (pa, pb) = output_paths(src);
     write_jpeg(&front, &pa)?;
     write_jpeg(&back, &pb)?;
@@ -263,7 +269,7 @@ mod tests {
         let scan = CoverScan::from_image(imageops::rotate270(&sample()));
         let l = scan.detect();
         assert_eq!(l.turn, 1);
-        let (front, back) = scan.split(&l, 100);
+        let (front, back) = scan.split(&l, 100, true);
         assert_eq!(front.width(), 100);
         // Vorderseite grünlich, Rückseite bläulich
         let avg = |img: &RgbImage, c: usize| img.pixels().map(|p| u64::from(p[c])).sum::<u64>() / u64::from(img.width() * img.height());
@@ -273,6 +279,22 @@ mod tests {
         let ratio = front.height() as f32 / front.width() as f32;
         assert!((ratio - 366.0 / 259.0).abs() < 0.03, "{ratio}");
         assert!(back.pixels().all(|p| p[0] < 150), "kein Rücken in der Rückseite");
+    }
+
+    #[test]
+    fn spine_can_be_kept() {
+        let scan = CoverScan::from_image(sample());
+        let l = scan.detect();
+        let (front, back) = scan.split(&l, 100, false);
+        // Jede Seite behält die Hälfte des Rückens: 259 + 14 = 273 von 366 Höhe
+        let ratio = front.height() as f32 / front.width() as f32;
+        assert!((ratio - 366.0 / 273.0).abs() < 0.03, "{ratio}");
+        let red = |img: &RgbImage, x: u32| {
+            let p = img.get_pixel(x, img.height() / 2);
+            p[0] > 150 && p[1] < 80
+        };
+        assert!(red(&back, 98), "Rücken am rechten Rand der Rückseite");
+        assert!(red(&front, 1), "Rücken am linken Rand der Vorderseite");
     }
 
     #[test]

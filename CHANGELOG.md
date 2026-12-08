@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.076 · 2026-12-08 16:12
+
+- Cover-Scan zerlegen: Neue Option „Rücken entfernen“ (standardmäßig an). Ist sie aus, wird in der Mitte des Rückens geteilt, und jede Seite behält ihre Hälfte.
+- Cover-Scan zerlegen: Im Dateidialog lassen sich mehrere Scans auf einmal wählen. Nach „Speichern“ geht es zum nächsten Scan, „Überspringen“ lässt einen aus. „Alle n speichern“ speichert den angezeigten Scan mit den eingestellten Werten und alle übrigen mit der automatischen Erkennung im Hintergrund, mit Fortschrittsbalken und „Anhalten“. Am Ende zeigt eine Übersicht je Scan, was gespeichert wurde, was übersprungen wurde und welche Fehler es gab.
+
 ## 1.0.075 · 2026-12-08 13:48
 
 - Neu: „Cover-Scan zerlegen“ (Bilder-Symbol oben rechts). Ein gescanntes, aufgeklapptes DVD-Cover wird liegend gedreht (hochkant gescannt: im Uhrzeigersinn), vom weißen Scannerrand befreit und am Rücken in Rück- und Vorderseite geteilt. Die Rückenkanten werden über die Farbkanten nahe der Mitte gesucht (sonst nach Maß: 14 von 273 mm) und lassen sich in der Vorschau mit der Maus verschieben; „Um 180° drehen“ hilft, wenn das Cover auf dem Kopf steht. Beide Seiten werden 1000 Pixel breit als JPEG neben dem Scan gespeichert: „Name_a.jpg“ (Vorderseite) und „Name_b.jpg“ (Rückseite).
