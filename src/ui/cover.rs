@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2};
 use egui_phosphor::regular as ic;
 
-use discslim::engine::cover::{output_paths, save, CoverLayout, CoverRects, CoverScan, OUT_WIDTH};
+use discslim::engine::cover::{apply_lut, output_paths, save, CoverLayout, CoverRects, CoverScan, Tone, OUT_WIDTH};
 
 use super::dialogs::modal;
 use super::style::{check, primary_button, semibold, soft_button};
@@ -41,6 +41,8 @@ struct Entry {
     manual: Option<CoverRects>,
     /// Wird beim Speichern zerlegt
     marked: bool,
+    /// Helligkeit und Kontrast (die Automatik gilt für alle Scans)
+    tone: Tone,
     outcome: Option<Outcome>,
 }
 
@@ -64,8 +66,10 @@ struct Drag {
 struct View {
     load: Option<Receiver<Result<CoverScan, String>>>,
     scan: Option<Arc<CoverScan>>,
-    /// Vorschaubild und die Drehung, für die es gilt
-    tex: Option<(u8, egui::TextureHandle)>,
+    /// Vorschaubild und wofür es gilt: Drehung, Bildverbesserung, Schwarz-/Weißpunkt
+    tex: Option<((u8, Tone, (u8, u8)), egui::TextureHandle)>,
+    /// Schwarz-/Weißpunkt der Automatik und wofür er gilt: Drehung und Rahmen
+    levels: Option<(u8, CoverRects, (u8, u8))>,
     drag: Option<Drag>,
     error: Option<String>,
 }
@@ -78,7 +82,7 @@ impl View {
             let _ = tx.send(CoverScan::load(&p2));
             ctx2.request_repaint();
         });
-        Self { load: Some(rx), scan: None, tex: None, drag: None, error: None }
+        Self { load: Some(rx), scan: None, tex: None, levels: None, drag: None, error: None }
     }
 }
 
@@ -97,6 +101,8 @@ pub(super) struct CoverDialog {
     index: usize,
     view: View,
     remove_spine: bool,
+    /// Automatische Bildverbesserung für alle Scans
+    auto_tone: bool,
     batch: Option<Batch>,
     /// Speichern beendet: Übersicht zeigen
     finished: bool,
@@ -213,7 +219,7 @@ impl CoverDialog {
     /// Alle markierten Scans im Hintergrund zerlegen.
     fn start_batch(&mut self, ctx: &egui::Context) {
         // (Index, Pfad, schon geladener Scan, Drehung und Rahmen – sonst automatisch)
-        type Job = (usize, PathBuf, Option<Arc<CoverScan>>, Option<(u8, CoverRects)>);
+        type Job = (usize, PathBuf, Option<Arc<CoverScan>>, Option<(u8, CoverRects)>, Tone);
         let jobs: Vec<Job> = self
             .files
             .iter()
@@ -222,7 +228,7 @@ impl CoverDialog {
             .map(|(i, e)| {
                 let scan = if i == self.index { self.view.scan.clone() } else { None };
                 let preset = e.layout.zip(e.rects(self.remove_spine)).map(|(l, r)| (l.turn, r));
-                (i, e.path.clone(), scan, preset)
+                (i, e.path.clone(), scan, preset, Tone { auto: self.auto_tone, ..e.tone })
             })
             .collect();
         for e in &mut self.files {
@@ -235,7 +241,7 @@ impl CoverDialog {
         let (c2, ctx2, spine) = (cancel.clone(), ctx.clone(), self.remove_spine);
         let total = jobs.len();
         std::thread::spawn(move || {
-            for (i, path, scan, preset) in jobs {
+            for (i, path, scan, preset, tone) in jobs {
                 if c2.load(Ordering::Relaxed) {
                     break;
                 }
@@ -248,7 +254,7 @@ impl CoverDialog {
                         let l = s.detect();
                         (l.turn, l.rects(spine))
                     });
-                    save(&s, turn, &rects, &path)
+                    save(&s, turn, &rects, tone, &path)
                 });
                 if tx.send((i, r)).is_err() {
                     break;
@@ -295,11 +301,20 @@ impl App {
         }
     }
 
+    /// Entwicklerzustand: Helligkeit, Kontrast (Prozent) und Automatik für den angezeigten Scan.
+    #[cfg(debug_assertions)]
+    pub(super) fn dev_cover_tone(&mut self, brightness: i8, contrast: i8, auto: bool) {
+        if let Some(d) = &mut self.cover {
+            d.files[d.index].tone = Tone { brightness, contrast, auto: false };
+            d.auto_tone = auto;
+        }
+    }
+
     pub(super) fn start_cover_split(&mut self, ctx: &egui::Context, files: Vec<PathBuf>, remove_spine: bool) {
         let Some(first) = files.first() else { return };
         let view = View::start(ctx, first);
-        let files = files.into_iter().map(|path| Entry { path, layout: None, manual: None, marked: true, outcome: None }).collect();
-        self.cover = Some(CoverDialog { files, index: 0, view, remove_spine, batch: None, finished: false });
+        let files = files.into_iter().map(|path| Entry { path, layout: None, manual: None, marked: true, tone: Tone::default(), outcome: None }).collect();
+        self.cover = Some(CoverDialog { files, index: 0, view, remove_spine, auto_tone: false, batch: None, finished: false });
     }
 
     pub(super) fn dialog_cover(&mut self, ctx: &egui::Context) {
@@ -343,13 +358,31 @@ impl App {
                 dlg.finished = true;
             }
         }
-        // Vorschaubild zur aktuellen Drehung
-        let turn = dlg.files[dlg.index].layout.map(|l| l.turn);
-        if let (Some(scan), Some(turn)) = (&dlg.view.scan, turn) {
-            if dlg.view.tex.as_ref().is_none_or(|t| t.0 != turn) {
-                let img = scan.small_turned(turn);
+        // Vorschaubild zur aktuellen Drehung und Bildverbesserung
+        let entry = &dlg.files[dlg.index];
+        if let (Some(scan), Some(layout)) = (&dlg.view.scan, entry.layout) {
+            let rects = entry.rects(dlg.remove_spine).unwrap_or_else(|| layout.rects(dlg.remove_spine));
+            let tone = Tone { auto: dlg.auto_tone, ..entry.tone };
+            let levels = if tone.auto {
+                match dlg.view.levels {
+                    Some((t, r, l)) if t == layout.turn && r == rects => l,
+                    _ => {
+                        let l = scan.auto_levels(layout.turn, &rects);
+                        dlg.view.levels = Some((layout.turn, rects, l));
+                        l
+                    }
+                }
+            } else {
+                (0, 255)
+            };
+            let key = (layout.turn, tone, levels);
+            if dlg.view.tex.as_ref().is_none_or(|t| t.0 != key) {
+                let mut img = scan.small_turned(layout.turn);
+                if !tone.is_neutral() {
+                    apply_lut(&mut img, &tone.lut(levels));
+                }
                 let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
-                dlg.view.tex = Some((turn, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
+                dlg.view.tex = Some((key, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
             }
         }
         let p = self.pal;
@@ -538,6 +571,39 @@ impl App {
                     }
                 });
             });
+
+            // Helligkeit, Kontrast, Automatik
+            ui.add_space(6.0);
+            let before = (dlg.files[index].tone, dlg.auto_tone);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = 150.0;
+                let tone = &mut dlg.files[index].tone;
+                ui.label(RichText::new(format!("{}  {}", ic::SUN, tr!("Helligkeit", "Brightness"))).size(13.0));
+                ui.add(egui::Slider::new(&mut tone.brightness, -50..=50).suffix(" %"));
+                ui.add_space(12.0);
+                ui.label(RichText::new(format!("{}  {}", ic::CIRCLE_HALF, tr!("Kontrast", "Contrast"))).size(13.0));
+                ui.add(egui::Slider::new(&mut tone.contrast, -50..=50).suffix(" %"));
+                ui.add_space(12.0);
+                let mut on = dlg.auto_tone;
+                if check(ui, &p, &mut on, tr!("Automatisch verbessern", "Auto enhance")) {
+                    dlg.auto_tone = on;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let tone = dlg.files[index].tone;
+                    let plain = tone.brightness == 0 && tone.contrast == 0;
+                    if multi && !plain && soft_button(ui, &p, tr!("Für alle", "Apply to all")).on_hover_text(tr!("Helligkeit und Kontrast für alle Scans übernehmen", "Use brightness and contrast for all scans")).clicked() {
+                        for e in &mut dlg.files {
+                            e.tone = tone;
+                        }
+                    }
+                    if !plain && soft_button(ui, &p, tr!("Zurücksetzen", "Reset")).clicked() {
+                        dlg.files[index].tone = Tone::default();
+                    }
+                });
+            });
+            if (dlg.files[index].tone, dlg.auto_tone) != before {
+                ui.ctx().request_repaint();
+            }
             ui.add_space(4.0);
             let hint = if multi {
                 tr!(

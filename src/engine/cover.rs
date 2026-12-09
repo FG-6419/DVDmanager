@@ -142,9 +142,100 @@ pub fn output_paths(scan: &Path) -> (PathBuf, PathBuf) {
     (dir.join(format!("{stem}_a.jpg")), dir.join(format!("{stem}_b.jpg")))
 }
 
+/// Bildverbesserung: Helligkeit und Kontrast in Prozent (−50..50), dazu auf Wunsch eine
+/// automatische Tonwertkorrektur (dunkelster Ton wird Schwarz, hellster Weiß).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Tone {
+    pub brightness: i8,
+    pub contrast: i8,
+    pub auto: bool,
+}
+
+impl Tone {
+    /// Ändert nichts am Bild.
+    pub fn is_neutral(&self) -> bool {
+        self.brightness == 0 && self.contrast == 0 && !self.auto
+    }
+
+    /// Umrechnungstabelle für jeden Farbkanal. `levels` = Schwarz- und Weißpunkt der
+    /// automatischen Korrektur (nur mit `auto`).
+    pub fn lut(&self, levels: (u8, u8)) -> [u8; 256] {
+        let (lo, hi) = if self.auto { (f32::from(levels.0), f32::from(levels.1)) } else { (0.0, 255.0) };
+        let span = (hi - lo).max(1.0);
+        let contrast = 1.0 + f32::from(self.contrast) / 100.0;
+        let offset = f32::from(self.brightness) / 100.0 * 255.0;
+        let mut lut = [0u8; 256];
+        for (v, out) in lut.iter_mut().enumerate() {
+            let x = (v as f32 - lo) / span * 255.0;
+            let x = (x - 127.5) * contrast + 127.5 + offset;
+            *out = x.round().clamp(0.0, 255.0) as u8;
+        }
+        lut
+    }
+}
+
+/// Wendet die Tabelle auf alle Farbkanäle an.
+pub fn apply_lut(img: &mut RgbImage, lut: &[u8; 256]) {
+    for v in img.iter_mut() {
+        *v = lut[usize::from(*v)];
+    }
+}
+
+impl CoverScan {
+    /// Schwarz- und Weißpunkt für die automatische Korrektur: die Helligkeit, unter bzw. über
+    /// der 0,5 % der Bildpunkte in den beiden Rahmen liegen (Scannerrand bleibt außen vor).
+    pub fn auto_levels(&self, turn: u8, rects: &CoverRects) -> (u8, u8) {
+        let img = self.small_turned(turn);
+        let (w, h) = img.dimensions();
+        let mut hist = [0u64; 256];
+        for r in [rects.back, rects.front] {
+            let x0 = ((r[0].clamp(0.0, 1.0) * w as f32) as u32).min(w);
+            let x1 = ((r[2].clamp(0.0, 1.0) * w as f32) as u32).min(w);
+            let y0 = ((r[1].clamp(0.0, 1.0) * h as f32) as u32).min(h);
+            let y1 = ((r[3].clamp(0.0, 1.0) * h as f32) as u32).min(h);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = img.get_pixel(x, y);
+                    let l = (u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000;
+                    hist[l as usize] += 1;
+                }
+            }
+        }
+        let total: u64 = hist.iter().sum();
+        if total == 0 {
+            return (0, 255);
+        }
+        let cut = total / 200;
+        let mut acc = 0;
+        let lo = hist.iter().position(|&c| {
+            acc += c;
+            acc > cut
+        });
+        acc = 0;
+        let hi = hist.iter().rposition(|&c| {
+            acc += c;
+            acc > cut
+        });
+        let (mut lo, mut hi) = (lo.unwrap_or(0) as i32, hi.unwrap_or(255) as i32);
+        // Sehr flache Bilder nicht übermäßig aufblasen: mindestens 96 Stufen Abstand
+        if hi - lo < 96 {
+            let mid = (lo + hi) / 2;
+            lo = (mid - 48).max(0);
+            hi = (lo + 96).min(255);
+        }
+        (lo as u8, hi as u8)
+    }
+}
+
 /// Zerlegt und speichert; liefert die Pfade (vorn, hinten).
-pub fn save(scan: &CoverScan, turn: u8, rects: &CoverRects, src: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let (front, back) = scan.cut(turn, rects, OUT_WIDTH);
+pub fn save(scan: &CoverScan, turn: u8, rects: &CoverRects, tone: Tone, src: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let (mut front, mut back) = scan.cut(turn, rects, OUT_WIDTH);
+    if !tone.is_neutral() {
+        let levels = if tone.auto { scan.auto_levels(turn, rects) } else { (0, 255) };
+        let lut = tone.lut(levels);
+        apply_lut(&mut front, &lut);
+        apply_lut(&mut back, &lut);
+    }
     let (pa, pb) = output_paths(src);
     write_jpeg(&front, &pa)?;
     write_jpeg(&back, &pb)?;
@@ -340,6 +431,36 @@ mod tests {
         assert_eq!((front.width(), front.height()), (100, 50));
         assert_eq!((back.width(), back.height()), (100, 200));
         assert!(back.pixels().all(|p| p[2] > p[1]), "hinten blau");
+    }
+
+    #[test]
+    fn tone_table() {
+        let neutral = Tone::default();
+        assert!(neutral.is_neutral());
+        assert!(neutral.lut((0, 255)).iter().enumerate().all(|(i, v)| usize::from(*v) == i));
+        // Heller: alles nach oben, Weiß bleibt Weiß
+        let lut = Tone { brightness: 20, ..Tone::default() }.lut((0, 255));
+        assert_eq!(lut[0], 51);
+        assert_eq!(lut[255], 255);
+        // Mehr Kontrast: Dunkles dunkler, Helles heller, Mitte bleibt
+        let lut = Tone { contrast: 50, ..Tone::default() }.lut((0, 255));
+        assert!(lut[64] < 64 && lut[192] > 192 && (i32::from(lut[128]) - 128).abs() <= 1);
+        // Automatik: Schwarzpunkt 40 → 0, Weißpunkt 200 → 255
+        let lut = Tone { auto: true, ..Tone::default() }.lut((40, 200));
+        assert_eq!((lut[40], lut[200], lut[20], lut[230]), (0, 255, 0, 255));
+    }
+
+    #[test]
+    fn auto_levels_find_black_and_white() {
+        // Flauer Scan: Töne nur zwischen 60 und 190
+        let img = RgbImage::from_fn(200, 100, |x, _| {
+            let v = 60 + (x * 130 / 199) as u8;
+            Rgb([v, v, v])
+        });
+        let scan = CoverScan::from_image(img);
+        let rects = CoverRects { back: [0.0, 0.0, 0.5, 1.0], front: [0.5, 0.0, 1.0, 1.0] };
+        let (lo, hi) = scan.auto_levels(0, &rects);
+        assert!((60..=62).contains(&lo) && (188..=190).contains(&hi), "{lo} {hi}");
     }
 
     #[test]

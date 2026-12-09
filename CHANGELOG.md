@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.080 · 2026-12-09 09:50
+
+- Cover-Scan zerlegen: Regler für Helligkeit und Kontrast (je −50 bis +50 %) je Scan; „Zurücksetzen“ stellt beide auf 0, „Für alle“ übernimmt sie für alle gewählten Scans. Die Vorschau zeigt die Wirkung sofort.
+- Cover-Scan zerlegen: „Automatisch verbessern“ (gilt für alle Scans) korrigiert die Tonwerte. Der dunkelste Ton in den beiden Rahmen wird Schwarz, der hellste Weiß (ohne die äußersten 0,5 %). Das hilft vor allem bei flauen oder zu dunklen Scans, die Farben bleiben dabei erhalten. Helligkeit und Kontrast wirken danach zusätzlich.
+
 ## 1.0.079 · 2026-12-08 18:03
 
 - Cover-Scan zerlegen: Beim Fassen einer Rahmenkante wurde manchmal der ganze Rahmen verschoben, vor allem an der rechten Kante am Bildrand. Das Ziehen wird erst nach ein paar Pixeln Bewegung gemeldet; bis dahin war der Zeiger schon von der Kante weg in den Rahmen gerutscht. Jetzt zählt die Stelle, an der die Maustaste gedrückt wurde. Kanten am Bildrand lassen sich zusätzlich auch knapp außerhalb des Bildes fassen.
