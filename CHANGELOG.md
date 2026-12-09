@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.081 · 2026-12-09 18:24
+
+- Kapitelmarken: Der Mindestabstand zwischen zwei Marken ist jetzt einstellbar (Einstellungen → Kapitelmarken, 0,5 bis 10 s, Vorgabe wie bisher 1,0 s). Weniger als 0,5 s ist nicht sinnvoll: Ein Kapitel beginnt auf der DVD immer am Anfang einer Bildgruppe (VOBU, meist 0,4–0,6 s lang), und Marken in derselben Gruppe werden beim Export zu einem Kapitel. Die Rückfrage „Marke zu nah“ nennt den eingestellten Abstand und zeigt den tatsächlichen auf Hundertstel genau.
+
 ## 1.0.080 · 2026-12-09 09:50
 
 - Cover-Scan zerlegen: Regler für Helligkeit und Kontrast (je −50 bis +50 %) je Scan; „Zurücksetzen“ stellt beide auf 0, „Für alle“ übernimmt sie für alle gewählten Scans. Die Vorschau zeigt die Wirkung sofort.

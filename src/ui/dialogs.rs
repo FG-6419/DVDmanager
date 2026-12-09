@@ -568,13 +568,14 @@ impl App {
         self.dialog_overwrite(ctx);
     }
 
-    /// Rückfrage, wenn eine neue oder verschobene Kapitelmarke weniger als eine Sekunde
+    /// Rückfrage, wenn eine neue oder verschobene Kapitelmarke näher als der Mindestabstand
     /// neben einer vorhandenen landen würde: vorhandene ersetzen oder belassen.
     fn dialog_mark_conflict(&mut self, ctx: &egui::Context) {
         let Some(c) = self.mark_conflict else { return };
         let p = self.pal;
         let (mut replace, mut keep) = (false, false);
-        let gap = discslim::i18n::decimal(format!("{:.1} s", c.new_at.abs_diff(c.existing) as f64 / 1000.0));
+        let gap = discslim::i18n::decimal(format!("{:.2} s", c.new_at.abs_diff(c.existing) as f64 / 1000.0));
+        let min = discslim::i18n::decimal(format!("{:.1} s", discslim::engine::plan::min_chapter_gap_ms() as f64 / 1000.0));
         modal(ctx, &p, "marke_nah", 480.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(ic::BOOKMARK_SIMPLE).size(26.0).color(p.warn));
@@ -587,8 +588,8 @@ impl App {
                 tr!("Die neue Marke", "The new marker")
             };
             ui.label(RichText::new(trf!(
-                "{what} bei {} liegt nur {gap} neben der vorhandenen Marke bei {}. Kapitelmarken brauchen mindestens eine Sekunde Abstand.",
-                "{what} at {} is only {gap} from the existing marker at {}. Chapter markers need at least one second between them.",
+                "{what} bei {} liegt nur {gap} neben der vorhandenen Marke bei {}. Kapitelmarken brauchen mindestens {min} Abstand (einstellbar unter Einstellungen → Kapitelmarken).",
+                "{what} at {} is only {gap} from the existing marker at {}. Chapter markers need at least {min} between them (adjustable under Settings → Chapter markers).",
                 fmt_time_precise(c.new_at),
                 fmt_time_precise(c.existing)
             )));
@@ -1066,6 +1067,34 @@ impl App {
                 RichText::new(tr!(
                     "Die kleinen Bilder für Anfang und Ende laufen dann ohne Maus als Schleife. Bei einer DVD im Laufwerk nur beim Überfahren mit der Maus, damit das Laufwerk nicht ständig springt.",
                     "The small start and end pictures then loop without the mouse. With a DVD in the drive only on mouse-over, so the drive does not keep seeking."
+                ))
+                .size(12.5)
+                .color(p.faint),
+            );
+
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr!("Kapitelmarken", "Chapter markers")).family(semibold()).size(13.0).color(p.muted));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr!("Mindestabstand", "Minimum gap")).color(p.muted));
+                use discslim::engine::plan::{set_min_chapter_gap_ms, CHAPTER_GAP_MAX_MS, CHAPTER_GAP_MIN_MS};
+                let mut secs = self.prefs.chapter_gap_ms as f64 / 1000.0;
+                let range = CHAPTER_GAP_MIN_MS as f64 / 1000.0..=CHAPTER_GAP_MAX_MS as f64 / 1000.0;
+                let drag = egui::DragValue::new(&mut secs)
+                    .range(range)
+                    .speed(0.02)
+                    .fixed_decimals(1)
+                    .custom_formatter(|v, _| discslim::i18n::decimal(format!("{v:.1}")))
+                    .custom_parser(|s| s.replace(',', ".").trim().parse().ok())
+                    .suffix(" s");
+                if ui.add(drag).changed() {
+                    self.prefs.chapter_gap_ms = ((secs * 10.0).round() * 100.0) as u64;
+                    set_min_chapter_gap_ms(self.prefs.chapter_gap_ms);
+                }
+            });
+            ui.label(
+                RichText::new(tr!(
+                    "Näher beieinander lassen sich Marken nicht setzen. Ab 0,5 s möglich: Ein Kapitel beginnt auf der DVD immer am Anfang einer Bildgruppe (meist 0,4–0,6 s lang). Liegen zwei Marken in derselben Gruppe, wird beim Export ein Kapitel daraus.",
+                    "Markers cannot be set closer than this. Possible from 0.5 s: on a DVD a chapter always starts at the beginning of a picture group (usually 0.4–0.6 s long). If two markers fall into the same group, export turns them into one chapter."
                 ))
                 .size(12.5)
                 .color(p.faint),

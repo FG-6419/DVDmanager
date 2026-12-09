@@ -234,7 +234,11 @@ mod tests {
     #[test]
     fn marks_are_normalized() {
         let mut m = vec![5000, 200, 5300, 12000, 7000, 7000];
-        ReauthorEntry::normalize_marks(&mut m);
+        ReauthorEntry::normalize_marks_gap(&mut m, 1_000);
         assert_eq!(m, vec![5000, 7000, 12000]);
+        // Kleinerer Mindestabstand: 0,5 s
+        let mut m = vec![5000, 200, 5300, 5600, 12000, 7000, 7000];
+        ReauthorEntry::normalize_marks_gap(&mut m, 500);
+        assert_eq!(m, vec![5000, 5600, 7000, 12000]);
     }
 }

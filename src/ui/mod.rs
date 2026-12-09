@@ -269,6 +269,8 @@ pub struct Prefs {
     pub thumb_anim: bool,
     /// Länge der Schleife in Sekunden (auch beim Überfahren mit der Maus)
     pub thumb_loop_secs: u32,
+    /// Mindestabstand zwischen Kapitelmarken in Millisekunden
+    pub chapter_gap_ms: u64,
     /// Dateiendung beim Export groß schreiben: VOB, MPEG (.mpg), MKV
     pub ext: ExtStyle,
     /// Mitlaufendes Vorschaubild beim Einlesen und beim Export (über den Knopf dort)
@@ -315,6 +317,7 @@ impl Default for Prefs {
             autoplay: false,
             thumb_anim: false,
             thumb_loop_secs: 5,
+            chapter_gap_ms: discslim::engine::plan::CHAPTER_GAP_DEFAULT_MS,
             ext: ExtStyle::default(),
             live_preview: false,
             timeline_open: true,
@@ -449,6 +452,9 @@ impl App {
             if let Some(v) = st.get_string("thumb_loop_secs").and_then(|v| v.parse::<u32>().ok()) {
                 prefs.thumb_loop_secs = v.clamp(1, 60);
             }
+            if let Some(v) = st.get_string("chapter_gap_ms").and_then(|v| v.parse::<u64>().ok()) {
+                prefs.chapter_gap_ms = v.clamp(discslim::engine::plan::CHAPTER_GAP_MIN_MS, discslim::engine::plan::CHAPTER_GAP_MAX_MS);
+            }
             if let Some(v) = st.get_string("custom_mb").and_then(|v| v.parse().ok()) {
                 prefs.custom_mb = v;
             }
@@ -535,6 +541,7 @@ impl App {
             let lang = std::env::var("DISCSLIM_LANG").ok().and_then(|v| discslim::i18n::Lang::from_code(&v));
             discslim::i18n::set_lang(lang.unwrap_or(discslim::i18n::Lang::De));
         }
+        discslim::engine::plan::set_min_chapter_gap_ms(prefs.chapter_gap_ms);
         style::install_fonts(&cc.egui_ctx);
         let pal = if prefs.dark { style::DARK } else { style::LIGHT };
         style::apply(&cc.egui_ctx, &pal);
@@ -2110,6 +2117,7 @@ impl eframe::App for App {
         }
         storage.set_string("ext_mpeg_long", flag(self.prefs.ext.mpeg_long));
         storage.set_string("thumb_loop_secs", self.prefs.thumb_loop_secs.to_string());
+        storage.set_string("chapter_gap_ms", self.prefs.chapter_gap_ms.to_string());
         // Die kleine Zielgröße der Beispiel-DVD nicht als Vorgabe behalten
         let (kind, mb) = self.target_before_sample.unwrap_or((self.prefs.target_kind, self.prefs.custom_mb));
         storage.set_string("custom_mb", mb.to_string());

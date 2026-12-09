@@ -11,7 +11,7 @@ use discslim::dvd::model::{fmt_time, Category, CellStats, Disc};
 use discslim::engine::plan::{
     entry_duration_ms, entry_kept_fraction, Cut,
     dvd5_sectors, dvd9_sectors, fmt_size, reauthor_cells, Estimate, ItemId, Mode, ReauthorEntry,
-    Smoothing, StereoFix, VideoMode, MIN_CHAPTER_GAP_MS, FadeKind,
+    Smoothing, StereoFix, VideoMode, min_chapter_gap_ms, FadeKind,
 };
 
 use super::style::{self, card, item_row, legend, primary_button, section, segmented, semibold, soft_button};
@@ -1789,7 +1789,7 @@ impl App {
         // Zuletzt gesetzte Marke dieses Eintrags hervorheben (die nächstliegende, falls
         // sie beim Einsortieren auf eine schon vorhandene gefallen ist)
         let highlight = match self.last_mark {
-            Some((e, t, _)) if e == i => marks.iter().copied().filter(|m| inside(*m)).min_by_key(|m| m.abs_diff(t)).filter(|m| m.abs_diff(t) < MIN_CHAPTER_GAP_MS),
+            Some((e, t, _)) if e == i => marks.iter().copied().filter(|m| inside(*m)).min_by_key(|m| m.abs_diff(t)).filter(|m| m.abs_diff(t) < min_chapter_gap_ms()),
             _ => None,
         };
         let mut scroll_to = self.last_mark.is_some_and(|(e, _, s)| e == i && s);
@@ -1930,7 +1930,7 @@ impl App {
                 .clicked()
             {
                 let step = u64::from(self.prefs.chapter_every_min.max(1)) * 60_000;
-                marks = (1..).map(|k| cut_a + k * step).take_while(|m| *m + MIN_CHAPTER_GAP_MS < cut_b).take(98).collect();
+                marks = (1..).map(|k| cut_a + k * step).take_while(|m| *m + min_chapter_gap_ms() < cut_b).take(98).collect();
                 changed = true;
                 self.last_mark = None;
             }
@@ -1949,7 +1949,7 @@ impl App {
                     skipped_self = true;
                     return false;
                 }
-                m.abs_diff(t) < MIN_CHAPTER_GAP_MS
+                m.abs_diff(t) < min_chapter_gap_ms()
             });
             if let Some(existing) = near.min_by_key(|m| m.abs_diff(t)) {
                 self.mark_conflict = Some(super::MarkConflict { entry: i, new_at: t, existing, moved_from });

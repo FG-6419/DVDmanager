@@ -308,8 +308,26 @@ impl Fades {
     }
 }
 
-/// Mindestabstand zwischen zwei Kapitelmarken.
-pub const MIN_CHAPTER_GAP_MS: u64 = 1_000;
+/// Vorgabe für den Mindestabstand zwischen zwei Kapitelmarken.
+pub const CHAPTER_GAP_DEFAULT_MS: u64 = 1_000;
+/// Kleinster einstellbarer Abstand. Kapitel beginnen auf der DVD immer am Anfang einer
+/// VOBU (meist 0,4–0,6 s, höchstens 1 s lang); Marken in derselben VOBU werden beim
+/// Export zu einem Kapitel.
+pub const CHAPTER_GAP_MIN_MS: u64 = 500;
+/// Größter einstellbarer Abstand.
+pub const CHAPTER_GAP_MAX_MS: u64 = 10_000;
+
+static CHAPTER_GAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(CHAPTER_GAP_DEFAULT_MS);
+
+/// Mindestabstand zwischen zwei Kapitelmarken (einstellbar).
+pub fn min_chapter_gap_ms() -> u64 {
+    CHAPTER_GAP_MS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Setzt den Mindestabstand (wird auf den erlaubten Bereich begrenzt).
+pub fn set_min_chapter_gap_ms(ms: u64) {
+    CHAPTER_GAP_MS.store(ms.clamp(CHAPTER_GAP_MIN_MS, CHAPTER_GAP_MAX_MS), std::sync::atomic::Ordering::Relaxed);
+}
 
 impl ReauthorEntry {
     pub fn new(title: usize, first_chapter: usize, last_chapter: usize, settings: ItemSettings) -> Self {
@@ -371,11 +389,16 @@ impl ReauthorEntry {
 
     /// Sortiert, entfernt doppelte und zu dicht liegende Marken sowie Marken am Anfang.
     pub fn normalize_marks(marks: &mut Vec<u64>) {
+        Self::normalize_marks_gap(marks, min_chapter_gap_ms());
+    }
+
+    /// Wie `normalize_marks`, mit vorgegebenem Mindestabstand.
+    pub fn normalize_marks_gap(marks: &mut Vec<u64>, gap: u64) {
         marks.sort_unstable();
         let mut out: Vec<u64> = Vec::with_capacity(marks.len());
         for &m in marks.iter() {
             let last = out.last().copied().unwrap_or(0);
-            if m >= MIN_CHAPTER_GAP_MS && m >= last + MIN_CHAPTER_GAP_MS {
+            if m >= gap && m >= last + gap {
                 out.push(m);
             }
         }
