@@ -194,6 +194,19 @@ fn hit(screen: [Rect; 2], pos: Pos2) -> Option<(usize, u8)> {
     best.map(|(_, i, e)| (i, e))
 }
 
+/// Regler für die Bildverbesserung; ein Doppelklick auf die Schiene setzt ihn auf 0 zurück
+/// (ein Doppelklick ins Zahlenfeld bleibt zum Eintippen).
+fn tone_slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, suffix: &str) {
+    let mut resp = ui.add(egui::Slider::new(value, range).suffix(suffix));
+    let rail_end = resp.rect.left() + ui.spacing().slider_width + 4.0;
+    let on_rail = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x <= rail_end);
+    if resp.double_clicked() && on_rail {
+        *value = T::from_f64(0.0);
+        resp.mark_changed();
+    }
+    resp.on_hover_text(tr!("Doppelklick: zurück auf 0", "Double-click: back to 0"));
+}
+
 fn cursor_for(edges: u8) -> CursorIcon {
     match edges {
         0 => CursorIcon::Move,
@@ -582,10 +595,10 @@ impl App {
                 ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::SUN, tr!("Helligkeit", "Brightness"));
-                ui.add(egui::Slider::new(&mut tone.brightness, -50..=50).suffix(" %"));
+                tone_slider(ui, &mut tone.brightness, -50..=50, " %");
                 ui.add_space(12.0);
                 label(ui, ic::CIRCLE_HALF, tr!("Kontrast", "Contrast"));
-                ui.add(egui::Slider::new(&mut tone.contrast, -50..=50).suffix(" %"));
+                tone_slider(ui, &mut tone.contrast, -50..=50, " %");
                 ui.add_space(12.0);
                 let mut on = dlg.auto_tone;
                 if check(ui, &p, &mut on, tr!("Automatisch verbessern", "Auto enhance")) {
@@ -598,10 +611,10 @@ impl App {
                 ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::PALETTE, tr!("Farbton", "Hue"));
-                ui.add(egui::Slider::new(&mut tone.hue, -180..=180).suffix("°"));
+                tone_slider(ui, &mut tone.hue, -180..=180, "°");
                 ui.add_space(12.0);
                 label(ui, ic::DROP, tr!("Sättigung", "Saturation"));
-                ui.add(egui::Slider::new(&mut tone.saturation, -100..=100).suffix(" %"));
+                tone_slider(ui, &mut tone.saturation, -100..=100, " %");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let tone = dlg.files[index].tone;
                     let plain = tone == Tone::default();

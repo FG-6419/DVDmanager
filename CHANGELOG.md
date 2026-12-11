@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.084 · 2026-12-11 09:52
+
+- Cover-Scan zerlegen: Ein Doppelklick auf die Schiene eines Reglers (Helligkeit, Kontrast, Farbton, Sättigung) setzt ihn auf 0 zurück. Ein Doppelklick ins Zahlenfeld daneben bleibt zum Eintippen eines Werts.
+
 ## 1.0.083 · 2026-12-11 09:45
 
 - Cover-Scan zerlegen: Beim Ziehen der Regler wanderte „Automatisch verbessern“ hin und her, weil die Zahlenfelder mit dem Wert breiter wurden (etwa „0 %“ → „-50 %“). Die Felder haben jetzt eine feste Breite.
