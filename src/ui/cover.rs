@@ -578,6 +578,8 @@ impl App {
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
+                // Feste Breite der Zahlenfelder, damit nichts rechts daneben beim Ziehen wandert
+                ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::SUN, tr!("Helligkeit", "Brightness"));
                 ui.add(egui::Slider::new(&mut tone.brightness, -50..=50).suffix(" %"));
@@ -592,6 +594,8 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
+                // Feste Breite der Zahlenfelder, damit nichts rechts daneben beim Ziehen wandert
+                ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::PALETTE, tr!("Farbton", "Hue"));
                 ui.add(egui::Slider::new(&mut tone.hue, -180..=180).suffix("°"));

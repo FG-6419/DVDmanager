@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.083 · 2026-12-11 09:45
+
+- Cover-Scan zerlegen: Beim Ziehen der Regler wanderte „Automatisch verbessern“ hin und her, weil die Zahlenfelder mit dem Wert breiter wurden (etwa „0 %“ → „-50 %“). Die Felder haben jetzt eine feste Breite.
+
 ## 1.0.082 · 2026-12-11 09:35
 
 - Cover-Scan zerlegen: Regler für Farbton (−180° bis +180°) und Sättigung (−100 bis +100 %, −100 % = Graustufen), je Scan, unter Helligkeit und Kontrast. Grautöne bleiben beim Drehen des Farbtons grau, die Helligkeit der Bildpunkte bleibt weitgehend erhalten. „Zurücksetzen“ und „Für alle“ gelten für alle vier Regler.
