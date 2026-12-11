@@ -1298,10 +1298,17 @@ impl App {
                 if let Some(i) = v.first() {
                     self.dev_cover_goto(ctx, *i, v.get(1) == Some(&1));
                 }
-                // DISCSLIM_TONE="Helligkeit,Kontrast,Automatik 0/1"
-                let t: Vec<i8> = std::env::var("DISCSLIM_TONE").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
-                if let [b, c, a] = t.as_slice() {
-                    self.dev_cover_tone(*b, *c, *a != 0);
+                // DISCSLIM_TONE="Helligkeit,Kontrast,Automatik 0/1[,Farbton,Sättigung]"
+                let t: Vec<i16> = std::env::var("DISCSLIM_TONE").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if t.len() >= 3 {
+                    let at = |k: usize| t.get(k).copied().unwrap_or(0);
+                    self.dev_cover_tone(discslim::engine::cover::Tone {
+                        brightness: at(0) as i8,
+                        contrast: at(1) as i8,
+                        auto: at(2) != 0,
+                        hue: at(3),
+                        saturation: at(4) as i8,
+                    });
                 }
             }
             // „coverbatch“: wie „cover“, dann markierte Scans zerlegen (schreibt neben die Scans!)

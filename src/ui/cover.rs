@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2};
 use egui_phosphor::regular as ic;
 
-use discslim::engine::cover::{apply_lut, output_paths, save, CoverLayout, CoverRects, CoverScan, Tone, OUT_WIDTH};
+use discslim::engine::cover::{output_paths, save, CoverLayout, CoverRects, CoverScan, Tone, OUT_WIDTH};
 
 use super::dialogs::modal;
 use super::style::{check, primary_button, semibold, soft_button};
@@ -301,12 +301,12 @@ impl App {
         }
     }
 
-    /// Entwicklerzustand: Helligkeit, Kontrast (Prozent) und Automatik für den angezeigten Scan.
+    /// Entwicklerzustand: Bildverbesserung für den angezeigten Scan (Automatik für alle).
     #[cfg(debug_assertions)]
-    pub(super) fn dev_cover_tone(&mut self, brightness: i8, contrast: i8, auto: bool) {
+    pub(super) fn dev_cover_tone(&mut self, tone: Tone) {
         if let Some(d) = &mut self.cover {
-            d.files[d.index].tone = Tone { brightness, contrast, auto: false };
-            d.auto_tone = auto;
+            d.files[d.index].tone = Tone { auto: false, ..tone };
+            d.auto_tone = tone.auto;
         }
     }
 
@@ -378,9 +378,7 @@ impl App {
             let key = (layout.turn, tone, levels);
             if dlg.view.tex.as_ref().is_none_or(|t| t.0 != key) {
                 let mut img = scan.small_turned(layout.turn);
-                if !tone.is_neutral() {
-                    apply_lut(&mut img, &tone.lut(levels));
-                }
+                tone.apply(&mut img, levels);
                 let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
                 dlg.view.tex = Some((key, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
             }
@@ -572,26 +570,38 @@ impl App {
                 });
             });
 
-            // Helligkeit, Kontrast, Automatik
+            // Helligkeit, Kontrast, Automatik; Farbton, Sättigung
             ui.add_space(6.0);
             let before = (dlg.files[index].tone, dlg.auto_tone);
+            let label = |ui: &mut egui::Ui, icon: &str, text: &str| {
+                ui.add_sized([112.0, 22.0], egui::Label::new(RichText::new(format!("{icon}  {text}")).size(13.0)));
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
                 let tone = &mut dlg.files[index].tone;
-                ui.label(RichText::new(format!("{}  {}", ic::SUN, tr!("Helligkeit", "Brightness"))).size(13.0));
+                label(ui, ic::SUN, tr!("Helligkeit", "Brightness"));
                 ui.add(egui::Slider::new(&mut tone.brightness, -50..=50).suffix(" %"));
                 ui.add_space(12.0);
-                ui.label(RichText::new(format!("{}  {}", ic::CIRCLE_HALF, tr!("Kontrast", "Contrast"))).size(13.0));
+                label(ui, ic::CIRCLE_HALF, tr!("Kontrast", "Contrast"));
                 ui.add(egui::Slider::new(&mut tone.contrast, -50..=50).suffix(" %"));
                 ui.add_space(12.0);
                 let mut on = dlg.auto_tone;
                 if check(ui, &p, &mut on, tr!("Automatisch verbessern", "Auto enhance")) {
                     dlg.auto_tone = on;
                 }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = 150.0;
+                let tone = &mut dlg.files[index].tone;
+                label(ui, ic::PALETTE, tr!("Farbton", "Hue"));
+                ui.add(egui::Slider::new(&mut tone.hue, -180..=180).suffix("°"));
+                ui.add_space(12.0);
+                label(ui, ic::DROP, tr!("Sättigung", "Saturation"));
+                ui.add(egui::Slider::new(&mut tone.saturation, -100..=100).suffix(" %"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let tone = dlg.files[index].tone;
-                    let plain = tone.brightness == 0 && tone.contrast == 0;
-                    if multi && !plain && soft_button(ui, &p, tr!("Für alle", "Apply to all")).on_hover_text(tr!("Helligkeit und Kontrast für alle Scans übernehmen", "Use brightness and contrast for all scans")).clicked() {
+                    let plain = tone == Tone::default();
+                    if multi && !plain && soft_button(ui, &p, tr!("Für alle", "Apply to all")).on_hover_text(tr!("Helligkeit, Kontrast, Farbton und Sättigung für alle Scans übernehmen", "Use brightness, contrast, hue and saturation for all scans")).clicked() {
                         for e in &mut dlg.files {
                             e.tone = tone;
                         }

@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.082 · 2026-12-11 09:35
+
+- Cover-Scan zerlegen: Regler für Farbton (−180° bis +180°) und Sättigung (−100 bis +100 %, −100 % = Graustufen), je Scan, unter Helligkeit und Kontrast. Grautöne bleiben beim Drehen des Farbtons grau, die Helligkeit der Bildpunkte bleibt weitgehend erhalten. „Zurücksetzen“ und „Für alle“ gelten für alle vier Regler.
+
 ## 1.0.081 · 2026-12-09 18:24
 
 - Kapitelmarken: Der Mindestabstand zwischen zwei Marken ist jetzt einstellbar (Einstellungen → Kapitelmarken, 0,5 bis 10 s, Vorgabe wie bisher 1,0 s). Weniger als 0,5 s ist nicht sinnvoll: Ein Kapitel beginnt auf der DVD immer am Anfang einer Bildgruppe (VOBU, meist 0,4–0,6 s lang), und Marken in derselben Gruppe werden beim Export zu einem Kapitel. Die Rückfrage „Marke zu nah“ nennt den eingestellten Abstand und zeigt den tatsächlichen auf Hundertstel genau.

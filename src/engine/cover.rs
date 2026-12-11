@@ -142,19 +142,71 @@ pub fn output_paths(scan: &Path) -> (PathBuf, PathBuf) {
     (dir.join(format!("{stem}_a.jpg")), dir.join(format!("{stem}_b.jpg")))
 }
 
-/// Bildverbesserung: Helligkeit und Kontrast in Prozent (−50..50), dazu auf Wunsch eine
+/// Bildverbesserung: Helligkeit und Kontrast in Prozent (−50..50), Farbton in Grad
+/// (−180..180), Sättigung in Prozent (−100..100, −100 = Graustufen), dazu auf Wunsch eine
 /// automatische Tonwertkorrektur (dunkelster Ton wird Schwarz, hellster Weiß).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Tone {
     pub brightness: i8,
     pub contrast: i8,
+    pub hue: i16,
+    pub saturation: i8,
     pub auto: bool,
 }
 
 impl Tone {
     /// Ändert nichts am Bild.
     pub fn is_neutral(&self) -> bool {
-        self.brightness == 0 && self.contrast == 0 && !self.auto
+        self.brightness == 0 && self.contrast == 0 && !self.auto && !self.changes_colour()
+    }
+
+    /// Farbton oder Sättigung verstellt.
+    pub fn changes_colour(&self) -> bool {
+        self.hue != 0 || self.saturation != 0
+    }
+
+    /// Farbmatrix für Farbton-Drehung und Sättigung (wie die Filter „hueRotate“ und
+    /// „saturate“ in SVG/CSS); die Helligkeit eines Bildpunkts bleibt dabei weitgehend gleich.
+    pub fn colour_matrix(&self) -> [[f32; 3]; 3] {
+        let s = 1.0 + f32::from(self.saturation) / 100.0;
+        let sat = [
+            [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+            [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+            [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+        ];
+        let (sn, cs) = (f32::from(self.hue)).to_radians().sin_cos();
+        let hue = [
+            [0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928],
+            [0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283],
+            [0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072],
+        ];
+        let mut m = [[0.0f32; 3]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = (0..3).map(|k| hue[r][k] * sat[k][c]).sum();
+            }
+        }
+        m
+    }
+
+    /// Wendet die ganze Bildverbesserung an: erst Tonwerte (Automatik, Helligkeit,
+    /// Kontrast), dann Farbton und Sättigung.
+    pub fn apply(&self, img: &mut RgbImage, levels: (u8, u8)) {
+        if self.is_neutral() {
+            return;
+        }
+        if self.auto || self.brightness != 0 || self.contrast != 0 {
+            apply_lut(img, &self.lut(levels));
+        }
+        if self.changes_colour() {
+            let m = self.colour_matrix();
+            for p in img.pixels_mut() {
+                let [r, g, b] = [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])];
+                for (c, row) in m.iter().enumerate() {
+                    p[c] = (row[0] * r + row[1] * g + row[2] * b).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
     }
 
     /// Umrechnungstabelle für jeden Farbkanal. `levels` = Schwarz- und Weißpunkt der
@@ -232,9 +284,8 @@ pub fn save(scan: &CoverScan, turn: u8, rects: &CoverRects, tone: Tone, src: &Pa
     let (mut front, mut back) = scan.cut(turn, rects, OUT_WIDTH);
     if !tone.is_neutral() {
         let levels = if tone.auto { scan.auto_levels(turn, rects) } else { (0, 255) };
-        let lut = tone.lut(levels);
-        apply_lut(&mut front, &lut);
-        apply_lut(&mut back, &lut);
+        tone.apply(&mut front, levels);
+        tone.apply(&mut back, levels);
     }
     let (pa, pb) = output_paths(src);
     write_jpeg(&front, &pa)?;
@@ -448,6 +499,31 @@ mod tests {
         // Automatik: Schwarzpunkt 40 → 0, Weißpunkt 200 → 255
         let lut = Tone { auto: true, ..Tone::default() }.lut((40, 200));
         assert_eq!((lut[40], lut[200], lut[20], lut[230]), (0, 255, 0, 255));
+    }
+
+    #[test]
+    fn hue_and_saturation() {
+        let px = |tone: Tone, rgb: [u8; 3]| {
+            let mut img = RgbImage::from_pixel(1, 1, Rgb(rgb));
+            tone.apply(&mut img, (0, 255));
+            img.get_pixel(0, 0).0
+        };
+        // Grau bleibt Grau, egal wie gedreht oder gesättigt
+        for t in [Tone { hue: 90, ..Tone::default() }, Tone { saturation: 80, ..Tone::default() }] {
+            let g = px(t, [120, 120, 120]);
+            assert!(g.iter().all(|v| v.abs_diff(120) <= 1), "{g:?}");
+        }
+        // Sättigung −100: Graustufen
+        let g = px(Tone { saturation: -100, ..Tone::default() }, [200, 40, 40]);
+        assert!(g[0].abs_diff(g[1]) <= 1 && g[1].abs_diff(g[2]) <= 1, "{g:?}");
+        // Mehr Sättigung: Rot wird kräftiger
+        let r = px(Tone { saturation: 50, ..Tone::default() }, [180, 90, 90]);
+        assert!(r[0] > 180 && r[1] < 90, "{r:?}");
+        // Farbton +120°: Rot wird grünlich, −120°: bläulich
+        let g = px(Tone { hue: 120, ..Tone::default() }, [200, 30, 30]);
+        assert!(g[1] > g[0] && g[1] > g[2], "{g:?}");
+        let b = px(Tone { hue: -120, ..Tone::default() }, [200, 30, 30]);
+        assert!(b[2] > b[0] && b[2] > b[1], "{b:?}");
     }
 
     #[test]
