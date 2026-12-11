@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.085 · 2026-12-11 10:18
+
+- Cover-Scan zerlegen: Der Doppelklick zum Zurücksetzen der Regler funktionierte nicht. Der Regler meldet selbst nur Ziehen, keine Klicks, deshalb kam der Doppelklick nie an. Jetzt wird er direkt bei der Maus abgefragt: Ein Doppelklick auf den Knopf (oder die Schiene) setzt den Regler auf 0. Mit simuliertem Doppelklick auf den Knopf geprüft.
+
 ## 1.0.084 · 2026-12-11 09:52
 
 - Cover-Scan zerlegen: Ein Doppelklick auf die Schiene eines Reglers (Helligkeit, Kontrast, Farbton, Sättigung) setzt ihn auf 0 zurück. Ein Doppelklick ins Zahlenfeld daneben bleibt zum Eintippen eines Werts.

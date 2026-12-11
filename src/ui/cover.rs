@@ -194,13 +194,32 @@ fn hit(screen: [Rect; 2], pos: Pos2) -> Option<(usize, u8)> {
     best.map(|(_, i, e)| (i, e))
 }
 
-/// Regler für die Bildverbesserung; ein Doppelklick auf die Schiene setzt ihn auf 0 zurück
-/// (ein Doppelklick ins Zahlenfeld bleibt zum Eintippen).
+/// Für den Test: Lage der Schiene des ersten Prozentreglers (Helligkeit) im letzten Bild.
+#[cfg(debug_assertions)]
+static DEV_TONE_RAIL: std::sync::Mutex<Option<(u64, Rect)>> = std::sync::Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub(super) fn dev_tone_rail() -> Option<Rect> {
+    DEV_TONE_RAIL.lock().unwrap().map(|(_, r)| r)
+}
+
+/// Regler für die Bildverbesserung; ein Doppelklick auf den Knopf (oder die Schiene) setzt ihn
+/// auf 0 zurück (ein Doppelklick ins Zahlenfeld bleibt zum Eintippen). Der Regler von egui
+/// meldet selbst keine Klicks, nur Ziehen; deshalb wird der Doppelklick direkt abgefragt.
 fn tone_slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, suffix: &str) {
     let mut resp = ui.add(egui::Slider::new(value, range).suffix(suffix));
-    let rail_end = resp.rect.left() + ui.spacing().slider_width + 4.0;
-    let on_rail = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x <= rail_end);
-    if resp.double_clicked() && on_rail {
+    let rail = Rect::from_min_max(resp.rect.min, egui::pos2(resp.rect.left() + ui.spacing().slider_width + 4.0, resp.rect.bottom()));
+    // Für den Test: Lage des ersten Reglers (Helligkeit) merken
+    #[cfg(debug_assertions)]
+    if suffix == " %" {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let mut g = DEV_TONE_RAIL.lock().unwrap();
+        if g.is_none_or(|(p, _)| p != pass) {
+            *g = Some((pass, rail));
+        }
+    }
+    let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| rail.contains(p)));
+    if double {
         *value = T::from_f64(0.0);
         resp.mark_changed();
     }

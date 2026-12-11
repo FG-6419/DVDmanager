@@ -1284,7 +1284,7 @@ impl App {
                 self.preview.strip_click_for_test(9_100.0, n == 132);
             }
             // „Cover-Scan zerlegen“ mit dem Scan aus DISCSLIM_COVER
-            ("cover" | "coverbatch", 5) => {
+            ("cover" | "coverbatch" | "coverdbl", 5) => {
                 // (mehrere Scans durch | getrennt; DISCSLIM_SPINE=0 lässt den Rücken stehen)
                 if let Ok(f) = std::env::var("DISCSLIM_COVER") {
                     let files = f.split('|').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
@@ -1293,7 +1293,7 @@ impl App {
                 }
             }
             // DISCSLIM_COVERGO="Index[,1]": zu diesem Scan blättern (mit 1: Markierung entfernen)
-            ("cover" | "coverbatch", 30) => {
+            ("cover" | "coverbatch" | "coverdbl", 30) => {
                 let v: Vec<usize> = std::env::var("DISCSLIM_COVERGO").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 if let Some(i) = v.first() {
                     self.dev_cover_goto(ctx, *i, v.get(1) == Some(&1));
@@ -2046,6 +2046,25 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Entwicklerzustand „coverdbl“: Doppelklick auf den Knopf des Helligkeitsreglers im
+    /// Cover-Dialog (linkes Ende der Schiene; mit DISCSLIM_TONE=-50,… steht der Knopf dort).
+    #[cfg(debug_assertions)]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.dev_state.as_deref() != Some("coverdbl") {
+            return;
+        }
+        let _ = ctx;
+        let Some(rail) = cover::dev_tone_rail() else { return };
+        let pos = egui::pos2(rail.left() + rail.height() / 2.0, rail.center().y);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        match self.frames {
+            60 => raw.events.push(egui::Event::PointerMoved(pos)),
+            61 | 63 => raw.events.push(button(true)),
+            62 | 64 => raw.events.push(button(false)),
+            _ => {}
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_loader(ctx);
         self.pump_job(ctx);
