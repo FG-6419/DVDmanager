@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.087 · 2026-12-16 10:33
+
+- Hinweis zu „An Schnitten Kapitelmarken einfügen“ ergänzt: Eine einzelne Datei (MKV, VOB, MPEG) bekommt ohnehin ein Kapitel je Eintrag; die Option setzt dort nur zusätzlich eine Marke, wo ein ausgeschnittenes Stück fehlt.
+
 ## 1.0.086 · 2026-12-16 10:25
 
 - MKV-Export (und VOB/MPEG als eine Datei): Jeder Eintrag der Liste „Neue DVD“ beginnt jetzt ein Kapitel, auch ohne „An Schnitten Kapitelmarken einfügen“. Bisher gab es dann nur ein Kapitel am Anfang sowie eigene Marken und DVD-Kapitel innerhalb der Einträge. Ausnahme wie beim DVD-Ordner: Nach einem ausgeschnittenen Stück läuft der Rest nahtlos ohne neues Kapitel weiter (mit „An Schnitten“ beginnt dort eines).

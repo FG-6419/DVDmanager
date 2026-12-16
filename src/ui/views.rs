@@ -1715,8 +1715,8 @@ impl App {
         })
         .response
         .on_hover_text(tr!(
-            "Alle Einträge der Liste „Neue DVD“ laufen als ein Titel hintereinander, und jeder Eintrag beginnt ein Kapitel. Weiter und Zurück am Player springen dann von Schnitt zu Schnitt. Eigene Marken und die Kapitel der DVD innerhalb der Einträge bleiben dazu erhalten. Einträge mit anderem Bild- oder Tonformat beginnen einen neuen Titel. Gilt für DVD-Ordner, ISO und Brennen.",
-            "All entries of the “New DVD” list play as one title, and each entry starts a chapter. Next and Previous on the player then jump from cut to cut. Your own markers and the DVD's chapters inside the entries are kept as well. Entries with a different video or audio format start a new title. Applies to DVD folder, ISO and burning."
+            "Alle Einträge der Liste „Neue DVD“ laufen als ein Titel hintereinander, und jeder Eintrag beginnt ein Kapitel. Weiter und Zurück am Player springen dann von Schnitt zu Schnitt. Eigene Marken und die Kapitel der DVD innerhalb der Einträge bleiben dazu erhalten. Einträge mit anderem Bild- oder Tonformat beginnen einen neuen Titel. Gilt für DVD-Ordner, ISO und Brennen. Eine einzelne Datei (MKV, VOB, MPEG) bekommt ohnehin ein Kapitel je Eintrag; dort setzt die Option nur zusätzlich eine Marke, wo ein ausgeschnittenes Stück fehlt.",
+            "All entries of the “New DVD” list play as one title, and each entry starts a chapter. Next and Previous on the player then jump from cut to cut. Your own markers and the DVD's chapters inside the entries are kept as well. Entries with a different video or audio format start a new title. Applies to DVD folder, ISO and burning. A single file (MKV, VOB, MPEG) gets one chapter per entry anyway; there the option only adds a marker where a piece was cut out."
         ));
         if self.plan.chapters_at_cuts && several {
             let groups = self.plan.title_groups(disc);
