@@ -486,8 +486,13 @@ fn check_mkv(path: &Path) -> (Vec<u64>, usize, usize, f64) {
     }
     // Bildzeiten: sortiert ein gleichmäßiges Raster (40 ms bei PAL), keine doppelten
     times.sort_unstable();
-    let odd: Vec<(i64, i64)> = times.windows(2).filter(|w| !(39..=41).contains(&(w[1] - w[0]))).map(|w| (w[0], w[1] - w[0])).collect();
-    println!("Bildabstände außerhalb 39..41 ms: {odd:?}");
+    // Üblicher Abstand (Median): 40 ms bei PAL, 33/34 ms bei NTSC
+    let mut steps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    steps.sort_unstable();
+    let step = steps.get(steps.len() / 2).copied().unwrap_or(40);
+    let ok = (step - 1)..=(step + 1);
+    let odd: Vec<(i64, i64)> = times.windows(2).filter(|w| !ok.contains(&(w[1] - w[0]))).map(|w| (w[0], w[1] - w[0])).collect();
+    println!("Bildabstände außerhalb {ok:?} ms: {odd:?}");
     assert!(odd.len() <= 20, "Bildzeiten unregelmäßig: {odd:?}");
     // Cues zeigen auf Cluster
     let cues = kids.iter().find(|e| e.0 == 0x1C53_BB6B).expect("Cues");
@@ -586,12 +591,32 @@ fn mkv_with_chapters() {
     // 25 Bilder je Sekunde (PAL)
     assert!((video as f64 - sum as f64 / 40.0).abs() < 30.0, "{video} Bilder");
 
-    // Ohne die Option: nur die eigene Marke und Kapitel 1
+    // Ohne die Option: Jeder Eintrag beginnt trotzdem ein Kapitel (wie jeder Eintrag beim
+    // DVD-Ordner ein eigener Titel wird), dazu die eigene Marke.
     plan.chapters_at_cuts = false;
     let out = w.join("ohne.mkv");
     run_backup(open_analysed(&src), plan, Output::Mkv { path: out.clone() });
     let (chapters, ..) = check_mkv(&out);
-    assert_eq!(chapters.len(), 2, "{chapters:?}");
+    assert_eq!(chapters.len(), 4, "{chapters:?}");
+    for (c, m) in chapters.iter().zip(want) {
+        assert!(c.abs_diff(m) <= 600, "Kapitel bei {c} statt {m}");
+    }
+
+    // Ausgeschnittenes Stück: Die beiden Teile laufen nahtlos weiter, ohne Kapitel an der
+    // Nahtstelle; mit „An Schnitten“ beginnt dort eines.
+    let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
+    e.cut = Cut { start_ms: Some(total / 3), end_ms: Some(total * 2 / 3), exact: false, remove: true };
+    e.chapter_marks = Some(Vec::new());
+    for (at_cuts, want_n) in [(false, 1), (true, 2)] {
+        let mut plan = Plan::new(NO_TARGET);
+        plan.mode = Mode::Reauthor;
+        plan.chapters_at_cuts = at_cuts;
+        plan.reauthor.push(e.clone());
+        let out = w.join(format!("ausgeschnitten_{at_cuts}.mkv"));
+        run_backup(open_analysed(&src), plan, Output::Mkv { path: out.clone() });
+        let (chapters, ..) = check_mkv(&out);
+        assert_eq!(chapters.len(), want_n, "An Schnitten {at_cuts}: {chapters:?}");
+    }
 }
 
 /// Spuren einer MKV-Datei: (Nummer, Art, Codec, Sprache) und Blöcke je Spur.
@@ -1182,9 +1207,20 @@ fn real_project_backup() {
     disc.analyse(true, &mut |_, _| true).unwrap();
     let mut plan = proj.plan_for(&disc).unwrap();
     let w = work("echtes_projekt");
-    // DVDMANAGER_REAL_MKV=1: als MKV mit Kapitelmarken an den Schnitten
-    if std::env::var("DVDMANAGER_REAL_MKV").is_ok() {
-        plan.chapters_at_cuts = true;
+    // DVDMANAGER_REAL_FIRST=n: nur die ersten n Einträge
+    if let Some(n) = std::env::var("DVDMANAGER_REAL_FIRST").ok().and_then(|v| v.parse().ok()) {
+        plan.reauthor.truncate(n);
+    }
+    for e in &plan.reauthor {
+        let t = &disc.titles[e.title];
+        let ch: Vec<(u64, usize)> = t.chapters.iter().map(|c| (c.start_ms, c.first_cell_idx)).collect();
+        println!("Eintrag Titel {} Kap. {}-{}, {} ms, Schnitt {:?}, Kapitel der DVD (ms, Zelle) {ch:?}, Marken {:?}", e.title, e.first_chapter, e.last_chapter, t.ms, e.cut, e.output_marks(&disc));
+    }
+    // DVDMANAGER_REAL_MKV=1: als MKV mit Kapitelmarken an den Schnitten; =asis: wie im Projekt
+    if let Ok(v) = std::env::var("DVDMANAGER_REAL_MKV") {
+        if v != "asis" {
+            plan.chapters_at_cuts = true;
+        }
         let out = w.join("projekt.mkv");
         let s = run_backup(disc, plan.clone(), Output::Mkv { path: out.clone() });
         let (chapters, video, audio, duration) = check_mkv(&out);

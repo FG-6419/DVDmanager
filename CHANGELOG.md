@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.086 · 2026-12-16 10:25
+
+- MKV-Export (und VOB/MPEG als eine Datei): Jeder Eintrag der Liste „Neue DVD“ beginnt jetzt ein Kapitel, auch ohne „An Schnitten Kapitelmarken einfügen“. Bisher gab es dann nur ein Kapitel am Anfang sowie eigene Marken und DVD-Kapitel innerhalb der Einträge. Ausnahme wie beim DVD-Ordner: Nach einem ausgeschnittenen Stück läuft der Rest nahtlos ohne neues Kapitel weiter (mit „An Schnitten“ beginnt dort eines).
+
 ## 1.0.085 · 2026-12-11 10:18
 
 - Cover-Scan zerlegen: Der Doppelklick zum Zurücksetzen der Regler funktionierte nicht. Der Regler meldet selbst nur Ziehen, keine Klicks, deshalb kam der Doppelklick nie an. Jetzt wird er direkt bei der Maus abgefragt: Ein Doppelklick auf den Knopf (oder die Schiene) setzt den Regler auf 0. Mit simuliertem Doppelklick auf den Knopf geprüft.

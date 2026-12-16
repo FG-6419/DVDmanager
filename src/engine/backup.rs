@@ -891,8 +891,10 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
         let mut cell_new = 0u8;
         let mut last_src_vob = None;
         let _ = v;
-        // Kapitel wie auf der DVD: Anfang jedes Eintrags (mit "An Schnitten"), sonst nur der
-        // erste, dazu eigene Marken oder die Kapitel der DVD im Eintrag.
+        // Kapitel: Anfang jedes Eintrags (wie beim DVD-Ordner, wo jeder Eintrag ein Titel wird),
+        // außer bei der nahtlosen Fortsetzung nach einem ausgeschnittenen Stück (ohne
+        // "An Schnitten"); dazu eigene Marken oder die Kapitel der DVD im Eintrag.
+        let entry_chapter = i == 0 || plan.chapters_at_cuts || !plan.joins_prev(i);
         let marks = entry.output_marks(disc);
         let mut next_mark = 0usize;
         let mut entry_start = true;
@@ -907,7 +909,7 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
                 }
                 StreamEvent::Vobu(item) => item,
             };
-            let mut chapter = entry_start && (i == 0 || plan.chapters_at_cuts);
+            let mut chapter = entry_start && entry_chapter;
             if !entry_start {
                 match &marks {
                     Some(m) => {
