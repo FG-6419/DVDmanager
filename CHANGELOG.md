@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.088 · 2026-12-16 10:51
+
+- README (Deutsch und Englisch) um die neuen Funktionen ergänzt: Schnittmodi Behalten/Ausschneiden, Teilen und Zusammenführen von Einträgen, einstellbarer Mindestabstand der Kapitelmarken, Ton auf beide Seiten, Tonversatz und Kamerawinkel je Titel, mehrere Quelldateien und MKV als Quelle, MKV mit allen Spuren und Kapitel je Eintrag, Einzeldateien je Eintrag, „Datei prüfen“, zoombare Zeitleiste und „Cover-Scans zerlegen“.
+
 ## 1.0.087 · 2026-12-16 10:33
 
 - Hinweis zu „An Schnitten Kapitelmarken einfügen“ ergänzt: Eine einzelne Datei (MKV, VOB, MPEG) bekommt ohnehin ein Kapitel je Eintrag; die Option setzt dort nur zusätzlich eine Marke, wo ein ausgeschnittenes Stück fehlt.
