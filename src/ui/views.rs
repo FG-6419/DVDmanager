@@ -336,6 +336,7 @@ impl App {
                         .size(12.5)
                         .color(p.faint),
                     );
+                    self.view_recent(ui, ctx);
                 });
             },
         );

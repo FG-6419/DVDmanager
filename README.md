@@ -30,20 +30,23 @@ The program deliberately does not process copy-protected DVDs (CSS).
 
 **Output**
 - DVD folder (VIDEO_TS), ISO image, or straight to a blank disc (via the Windows disc burner).
-- A single VOB file, a plain MPEG-2 file or an MKV file with all audio and subtitle tracks. In the MKV every entry starts a chapter, plus your own markers and the DVD's chapters.
+- A single VOB file, a plain MPEG-2 file or an MKV file with all audio and subtitle tracks. In the MKV every entry starts a chapter and gives it its name, plus your own markers and the DVD's chapters. A cover picture can be embedded.
 - Optionally one file per entry, with a name template; file extensions in upper or lower case.
 - After the export, the output is checked automatically for broken audio frames and time jumps; "Check file" does the same for existing files.
 - Optionally an overview picture (JPG) with thumbnails at an adjustable interval.
 
 **Split cover scans**
 - A scanned, unfolded DVD cover is rotated upright, freed of the scanner border and split into front and back ("Name_a.jpg" front, "Name_b.jpg" back, each 1000 pixels wide).
+- Scans placed at an angle are straightened automatically (up to 5°, adjustable by hand).
 - Border and spine are detected automatically; the spine can be removed or kept. The frames for front and back can be resized at their edges and corners and moved.
 - Several scans at once: browse through them, mark each one and save the marked ones in the background.
 - Brightness, contrast, hue and saturation per scan, plus automatic enhancement (levels correction).
 
 **Usage**
 - Preview with audio and a zoomable timeline with stills and an audio level graph, "Play all cuts" and "Listen to transition".
-- Save and load projects, queue for several DVDs.
+- Undo and redo for all changes (Ctrl+Z, Ctrl+Y).
+- Save and load projects, with recent ones on the start page; queue for several DVDs.
+- Unsaved work is backed up automatically and offered again after a crash.
 - The open source and project file are locked against accidental deletion.
 - User interface in German and English, light and dark.
 

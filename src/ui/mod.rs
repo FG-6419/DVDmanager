@@ -6,6 +6,7 @@ mod dialogs;
 mod history;
 mod preview;
 mod queue;
+mod recover;
 mod scenes;
 mod style;
 mod thumbs;
@@ -357,6 +358,10 @@ pub struct App {
     mark_anchor: Option<usize>,
     /// Verlauf für Rückgängig und Wiederholen
     history: history::History,
+    /// Automatische Sicherung nicht gespeicherter Arbeit
+    recovery: recover::Recovery,
+    /// Zuletzt geöffnete Projekte
+    recent: recover::Recent,
     /// Eintrag der Liste „Neue DVD“, der gerade umbenannt wird: Index, Text, Fokus schon gesetzt
     rename: Option<(usize, String, bool)>,
     /// Vorschaubilder der Einträge und die Schleife unter der Maus
@@ -544,6 +549,16 @@ impl App {
         let pal = if prefs.dark { style::DARK } else { style::LIGHT };
         style::apply(&cc.egui_ctx, &pal);
         let target = target_sectors(&prefs);
+        // Sicherungen neben den Einstellungen; für Prüfbilder nur im eigens genannten Ordner
+        let recovery_dir = if screenshot.is_some() {
+            std::env::var_os("DISCSLIM_RECOVERY").map(PathBuf::from)
+        } else {
+            eframe::storage_dir("DiscSlim").map(|d| d.join("sicherung"))
+        };
+        let recent = match cc.storage.filter(|_| screenshot.is_none()).and_then(|st| st.get_string("recent_projects")) {
+            Some(t) => recover::Recent::from_text(&t),
+            None => recover::Recent::from_text(&std::env::var("DISCSLIM_RECENT").unwrap_or_default().replace('|', "\n")),
+        };
         let mut app = Self {
             pal,
             prefs,
@@ -570,6 +585,8 @@ impl App {
             marked: Default::default(),
             mark_anchor: None,
             history: Default::default(),
+            recovery: recover::Recovery::new(recovery_dir),
+            recent,
             rename: None,
             thumbs: Some(thumbs::Thumbs::new(cc.egui_ctx.clone())),
             hover_loop: None,
@@ -672,6 +689,12 @@ impl App {
                 return;
             }
         };
+        self.load_project(ctx, proj, Some(path.to_path_buf()));
+    }
+
+    /// Liest die DVD zu einem Projekt ein; danach gilt sein Plan. `path`: wohin „Speichern“
+    /// schreibt. Liefert false, wenn die DVD fehlt.
+    fn load_project(&mut self, ctx: &egui::Context, proj: Project, path: Option<PathBuf>) -> bool {
         let sources = proj.sources();
         if let Some(missing) = sources.iter().find(|s| !s.exists()) {
             self.error = Some(trf!(
@@ -679,14 +702,15 @@ impl App {
                 proj.label,
                 missing.display()
             ));
-            return;
+            return false;
         }
         self.start_loader(ctx, false, move |tx, cancel| {
             let source = open_any_list(&sources, tx, cancel)?;
             load_and_analyse(source, tx, cancel)
         });
         self.pending_project = Some(proj);
-        self.project_path = Some(path.to_path_buf());
+        self.project_path = path;
+        true
     }
 
     /// Startort der Dialoge zum Laden: zuletzt gewählt, sonst das Hauptverzeichnis.
@@ -812,6 +836,8 @@ impl App {
                     trf!("Projekt gespeichert: {} ({time})", "Project saved: {} ({time})", path.file_name().unwrap_or_default().to_string_lossy()),
                     Instant::now(),
                 ));
+                self.recovery.mark_saved(&self.plan);
+                self.recent.note(&path);
                 self.project_path = Some(path);
             }
             Err(e) => self.error = Some(trf!("Das Projekt konnte nicht gespeichert werden.\n{e}", "The project could not be saved.\n{e}")),
@@ -910,6 +936,7 @@ impl App {
                 if self.pending_project.take().is_some() {
                     self.project_path = None;
                 }
+                self.cancel_restore();
                 self.preview.dirty = true;
                 if e != tr!("Abgebrochen", "Cancelled") {
                     self.error = Some(e);
@@ -931,6 +958,9 @@ impl App {
         self.marked.clear();
         self.mark_anchor = None;
         self.history.reset();
+        self.recovery.reset();
+        self.recent.refresh();
+        let mut restored = false;
         // Neue DVD: alte Vorschaubilder gelten nicht mehr.
         if let Some(t) = self.thumbs.as_mut() {
             t.clear();
@@ -987,6 +1017,10 @@ impl App {
                         self.sel = if self.plan.reauthor.is_empty() { Selection::None } else { Selection::Entry(0) };
                     }
                     self.notice = Some((trf!("Projekt „{}“ geladen", "Project \"{}\" loaded", proj.label), Instant::now()));
+                    if let Some(p) = &self.project_path {
+                        self.recent.note(p);
+                    }
+                    restored = true;
                 }
                 Err(e) => {
                     self.project_path = None;
@@ -996,6 +1030,14 @@ impl App {
         }
         self.disc = Some(Arc::new(disc));
         self.preview.dirty = true;
+        // War es eine Sicherung? Sie bleibt nicht gespeichert, bis der Nutzer selbst speichert
+        if restored {
+            if self.finish_restore() {
+                self.notice = Some((tr!("Nicht gespeicherte Arbeit wiederhergestellt", "Unsaved work restored").to_string(), Instant::now()));
+            }
+        } else {
+            self.cancel_restore();
+        }
     }
 
     /// Volle Analyse über alle Daten.
@@ -1177,7 +1219,7 @@ impl App {
         #[cfg(debug_assertions)]
         let wait = if self.dev_state.as_deref().is_some_and(|s| s.starts_with("timeline") || s == "seekclick") {
             400
-        } else if matches!(self.dev_state.as_deref(), Some("holdfwd" | "coverbatch")) {
+        } else if matches!(self.dev_state.as_deref(), Some("holdfwd" | "coverbatch" | "undokeys" | "restore")) {
             std::env::var("DISCSLIM_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(1500)
         } else { 120 };
         #[cfg(not(debug_assertions))]
@@ -1591,6 +1633,8 @@ impl App {
                 self.marked = [0usize, 2].into_iter().collect();
                 self.preview.dirty = true;
             }
+            // „restore“: gefundene Sicherung (Ordner DISCSLIM_RECOVERY) wiederherstellen
+            ("restore", 30) => self.dev_restore(ctx),
             ("undokeys", 5) => {
                 self.plan.mode = Mode::Reauthor;
                 for i in 0..2 {
@@ -2145,6 +2189,7 @@ impl eframe::App for App {
         });
         self.view_dialogs(&ctx);
         self.track_history(&ctx);
+        self.pump_recovery(&ctx);
         self.pump_preview(&ctx);
         // Schleife nur, solange die Maus über dem Vorschaubild steht
         if self.hover_loop.as_ref().is_some_and(|l| !l.seen_this_frame) {
@@ -2158,6 +2203,10 @@ impl eframe::App for App {
         for l in self.anim_loops.values_mut() {
             l.pump(&ctx);
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.recovery.drop_own();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2203,6 +2252,7 @@ impl eframe::App for App {
         storage.set_string("load_dir", self.prefs.load_dir.clone());
         storage.set_string("save_dir", self.prefs.save_dir.clone());
         storage.set_string("project_dir", self.prefs.project_dir.clone());
+        storage.set_string("recent_projects", self.recent.to_text());
         storage.set_string("file_dir", self.prefs.file_dir.clone());
         storage.set_string("file_suffix", self.prefs.file_suffix.clone());
         storage.set_string("file_template", self.prefs.file_template.clone());

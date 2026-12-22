@@ -265,6 +265,7 @@ impl App {
         self.dialog_settings(ctx);
         self.dialog_about(ctx);
         self.dialog_mark_conflict(ctx);
+        self.dialog_recovery(ctx);
     }
 
     fn dialog_backup(&mut self, ctx: &egui::Context) {

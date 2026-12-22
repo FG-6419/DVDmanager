@@ -30,20 +30,23 @@ Kopiergeschützte DVDs (CSS) verarbeitet das Programm bewusst nicht.
 
 **Ausgabe**
 - DVD-Ordner (VIDEO_TS), ISO-Abbild oder direkt auf Rohling (über den Windows-Brenner).
-- Eine VOB-Datei, eine schlichte MPEG-2-Datei oder eine MKV-Datei mit allen Ton- und Untertitelspuren. In der MKV beginnt jeder Eintrag ein Kapitel, dazu kommen eigene Marken und die Kapitel der DVD.
+- Eine VOB-Datei, eine schlichte MPEG-2-Datei oder eine MKV-Datei mit allen Ton- und Untertitelspuren. In der MKV beginnt jeder Eintrag ein Kapitel und gibt ihm seinen Namen, dazu kommen eigene Marken und die Kapitel der DVD. Auf Wunsch wird ein Titelbild eingebettet.
 - Auf Wunsch eine eigene Datei je Eintrag, mit Namensvorlage; Dateiendungen wahlweise groß oder klein.
 - Nach dem Export wird die Ausgabe automatisch auf beschädigte Tonrahmen und Zeitsprünge geprüft; vorhandene Dateien lassen sich mit „Datei prüfen“ ebenso untersuchen.
 - Auf Wunsch entsteht ein Übersichtsbild (JPG) mit Vorschaubildern in einstellbarem Abstand.
 
 **Cover-Scans zerlegen**
 - Ein gescanntes, aufgeklapptes DVD-Cover wird gerade gedreht, vom Scannerrand befreit und in Vorder- und Rückseite geteilt („Name_a.jpg“ vorn, „Name_b.jpg“ hinten, je 1000 Pixel breit).
+- Schief aufgelegte Scans werden automatisch gerade gerückt (bis 5°, von Hand nachstellbar).
 - Rand und Rücken werden automatisch erkannt; der Rücken lässt sich entfernen oder behalten. Die Rahmen für Vorder- und Rückseite lassen sich an Kanten und Ecken anpassen und verschieben.
 - Mehrere Scans auf einmal: durchblättern, einzeln markieren und die markierten im Hintergrund speichern.
 - Helligkeit, Kontrast, Farbton und Sättigung je Scan sowie eine automatische Bildverbesserung (Tonwertkorrektur).
 
 **Bedienung**
 - Vorschau mit Ton und zoombarer Zeitleiste mit Standbildern und Lautstärkeverlauf, „Alle Schnitte abspielen“ und „Übergang anhören“.
-- Projekte speichern und laden, Warteschlange für mehrere DVDs.
+- Rückgängig und Wiederholen für alle Änderungen (Strg+Z, Strg+Y).
+- Projekte speichern und laden, die letzten stehen auf der Startseite; Warteschlange für mehrere DVDs.
+- Nicht gespeicherte Arbeit wird automatisch gesichert und nach einem Absturz wieder angeboten.
 - Geöffnete Quelle und Projektdatei sind gegen versehentliches Löschen gesperrt.
 - Oberfläche auf Deutsch und Englisch, hell und dunkel.
 

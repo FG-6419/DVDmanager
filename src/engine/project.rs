@@ -116,6 +116,9 @@ pub struct Project {
     pub label: String,
     pub fingerprint: Fingerprint,
     pub plan: PlanData,
+    /// Nur in automatischen Sicherungen: die Projektdatei, zu der die Arbeit gehört
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autosave_of: Option<PathBuf>,
 }
 
 impl Project {
@@ -128,6 +131,7 @@ impl Project {
             label: disc.source.label.clone(),
             fingerprint: Fingerprint::of(disc),
             plan: PlanData::from(plan),
+            autosave_of: None,
         }
     }
 

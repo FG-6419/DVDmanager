@@ -2,6 +2,12 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.092 · 2026-12-22 20:27
+
+- Nicht gespeicherte Änderungen werden automatisch gesichert: das erste Mal nach 10 Sekunden, danach höchstens einmal je Minute. Wird das Programm nicht richtig beendet (Absturz, Stromausfall), bietet der nächste Start die Arbeit zum Wiederherstellen an. Beim Speichern und beim normalen Beenden wird die Sicherung gelöscht; die Projektdatei selbst wird nie von allein überschrieben.
+- Startseite: Die zuletzt geöffneten Projekte (bis zu 8) lassen sich mit einem Klick öffnen. Fehlt die DVD oder Datei zu einem Projekt, steht das dabei. Rechtsklick nimmt einen Eintrag aus der Liste.
+- README um die Neuerungen seit 1.0.089 ergänzt.
+
 ## 1.0.091 · 2026-12-22 20:24
 
 - Rückgängig (Strg+Z) nimmt jetzt alle Änderungen zurück, nicht nur entfernte und zusammengeführte Einträge: Schnitte, Kapitelmarken, Blenden, Reihenfolge, Namen, Ton, Kompression und Zielgröße, bis zu 100 Schritte. Strg+Y (oder Strg+Umschalt+Z) wiederholt. Ein gezogener Regler oder ein getippter Name zählt als ein Schritt.
