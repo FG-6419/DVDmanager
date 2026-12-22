@@ -203,6 +203,20 @@ impl App {
                                     ui.close();
                                 }
                             });
+                            // Von rechts nach links: Wiederholen steht rechts von Rückgängig
+                            for forward in [true, false] {
+                                let label = self.history.label(forward);
+                                let (icon, name, none) = if forward {
+                                    (ic::ARROW_CLOCKWISE, tr!("Wiederholen (Strg+Y)", "Redo (Ctrl+Y)"), tr!("Nichts zu wiederholen", "Nothing to redo"))
+                                } else {
+                                    (ic::ARROW_COUNTER_CLOCKWISE, tr!("Rückgängig (Strg+Z)", "Undo (Ctrl+Z)"), tr!("Nichts rückgängig zu machen", "Nothing to undo"))
+                                };
+                                let tip = label.as_ref().map_or(none.to_string(), |l| format!("{name}: {l}"));
+                                let r = ui.add_enabled_ui(label.is_some(), |ui| style::icon_button(ui, &p, icon, &tip)).inner;
+                                if r.clicked() {
+                                    self.undo_step(forward);
+                                }
+                            }
                             if style::icon_button(ui, &p, ic::FOLDER_OPEN, tr!("Andere DVD öffnen", "Open another DVD")).clicked() {
                                 self.disc = None;
                                 self.preview.stop();
@@ -494,7 +508,6 @@ impl App {
         let mut split = None;
         let mut merge: Option<Vec<usize>> = None;
         let mut listen = None;
-        let mut undo = false;
         ScrollArea::vertical().id_salt("neu").max_height(new_h).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if self.plan.reauthor.is_empty() {
@@ -601,15 +614,6 @@ impl App {
                 });
             }
         });
-        if self.undo_remove.is_some() && !matches!(self.sel, Selection::Entry(_)) {
-            ui.horizontal(|ui| {
-                let n = self.undo_remove.as_ref().map_or(0, |v| v.len());
-                let tip = trf!("Entfernen rückgängig machen: {} (Strg+Z)", "Undo remove: {} (Ctrl+Z)", discslim::i18n::count(n, "Eintrag", "Einträge", "entry", "entries"));
-                if style::icon_button(ui, &p, ic::ARROW_COUNTER_CLOCKWISE, &tip).clicked() {
-                    undo = true;
-                }
-            });
-        }
         if let Selection::Entry(i) = self.sel {
             ui.horizontal(|ui| {
                 if style::icon_button(ui, &p, ic::ARROW_UP, tr!("Nach oben", "Move up")).clicked() && i > 0 {
@@ -635,12 +639,6 @@ impl App {
                 if style::icon_button(ui, &p, ic::TRASH, &tip).clicked() {
                     remove = Some(if chosen.is_empty() { vec![i] } else { chosen });
                 }
-                if let Some(v) = &self.undo_remove {
-                    let tip = trf!("Entfernen rückgängig machen: {} (Strg+Z)", "Undo remove: {} (Ctrl+Z)", discslim::i18n::count(v.len(), "Eintrag", "Einträge", "entry", "entries"));
-                    if style::icon_button(ui, &p, ic::ARROW_COUNTER_CLOCKWISE, &tip).clicked() {
-                        undo = true;
-                    }
-                }
                 if self.marked.len() > 1 {
                     ui.label(RichText::new(trf!("{} gewählt", "{} selected", self.marked.len())).size(12.5).color(p.muted));
                 }
@@ -649,15 +647,12 @@ impl App {
         if let Some(i) = listen {
             self.listen_junction(i);
         }
-        if undo {
-            self.undo_last_remove();
-        }
         // Andere Änderungen an der Liste verschieben die Stellen: Mehrfachauswahl aufheben
         if split.is_some() || dup.is_some() || swap.is_some() {
             self.marked.clear();
             self.mark_anchor = None;
         }
-        if split.is_some() || dup.is_some() || swap.is_some() || remove.is_some() || undo {
+        if split.is_some() || dup.is_some() || swap.is_some() || remove.is_some() {
             self.rename = None;
         }
         if let Some(idx) = merge {
@@ -985,20 +980,16 @@ impl App {
         }
     }
 
-    /// Entfernt Einträge und merkt sie sich für „Rückgängig“.
+    /// Entfernt Einträge.
     pub(super) fn remove_entries(&mut self, mut idx: Vec<usize>) {
         idx.sort_unstable();
         idx.dedup();
         idx.retain(|i| *i < self.plan.reauthor.len());
         let Some(&first) = idx.first() else { return };
-        let mut removed = Vec::with_capacity(idx.len());
         for &i in idx.iter().rev() {
-            removed.push((i, self.plan.reauthor.remove(i)));
+            self.plan.reauthor.remove(i);
         }
-        removed.reverse();
-        let n = removed.len();
-        self.undo_remove = Some(removed);
-        self.undo_merge_at = None;
+        let n = idx.len();
         self.marked.clear();
         self.mark_anchor = None;
         self.sel = if self.plan.reauthor.is_empty() { Selection::None } else { Selection::Entry(first.min(self.plan.reauthor.len() - 1)) };
@@ -1007,40 +998,6 @@ impl App {
             trf!("{} entfernt · Strg+Z macht es rückgängig", "{} removed · Ctrl+Z undoes it", discslim::i18n::count(n, "Eintrag", "Einträge", "entry", "entries")),
             std::time::Instant::now(),
         ));
-    }
-
-    /// Holt die zuletzt entfernten Einträge an ihre alte Stelle zurück.
-    pub(super) fn undo_last_remove(&mut self) {
-        let Some(removed) = self.undo_remove.take() else { return };
-        // Nach dem Zusammenführen: erst den zusammengeführten Eintrag entfernen
-        let merged = self.undo_merge_at.take();
-        if let Some(at) = merged.filter(|at| *at < self.plan.reauthor.len()) {
-            self.plan.reauthor.remove(at);
-        }
-        self.marked.clear();
-        self.mark_anchor = None;
-        let mut first = None;
-        for (i, e) in removed {
-            let at = i.min(self.plan.reauthor.len());
-            self.plan.reauthor.insert(at, e);
-            first.get_or_insert(at);
-            self.marked.insert(at);
-        }
-        if self.marked.len() < 2 {
-            self.marked.clear();
-        }
-        let n = self.marked.len().max(1);
-        if let Some(f) = first {
-            self.plan.mode = Mode::Reauthor;
-            self.sel = Selection::Entry(f);
-        }
-        self.preview.dirty = true;
-        let text = if merged.is_some() {
-            trf!("Zusammenführen rückgängig: {} wieder da", "Merge undone: {} back", discslim::i18n::count(n, "Eintrag", "Einträge", "entry", "entries"))
-        } else {
-            trf!("{} wiederhergestellt", "{} restored", discslim::i18n::count(n, "Eintrag", "Einträge", "entry", "entries"))
-        };
-        self.notice = Some((text, std::time::Instant::now()));
     }
 
     /// Die markierten Einträge (sortiert) und ob sie sich zusammenführen lassen.
@@ -1068,13 +1025,10 @@ impl App {
             }
         };
         let at = idx[0];
-        let removed: Vec<(usize, ReauthorEntry)> = idx.iter().map(|i| (*i, self.plan.reauthor[*i].clone())).collect();
         for &i in idx.iter().rev() {
             self.plan.reauthor.remove(i);
         }
         self.plan.reauthor.insert(at, merged);
-        self.undo_remove = Some(removed);
-        self.undo_merge_at = Some(at);
         self.marked.clear();
         self.mark_anchor = None;
         self.rename = None;

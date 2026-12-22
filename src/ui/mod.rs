@@ -3,6 +3,7 @@
 mod check;
 mod cover;
 mod dialogs;
+mod history;
 mod preview;
 mod queue;
 mod scenes;
@@ -354,11 +355,8 @@ pub struct App {
     marked: std::collections::BTreeSet<usize>,
     /// Ausgangspunkt für Umschalt+Klick: der zuletzt ohne Umschalt geklickte Eintrag
     mark_anchor: Option<usize>,
-    /// Zuletzt entfernte Einträge mit ihrer Stelle, für „Rückgängig“
-    undo_remove: Option<Vec<(usize, discslim::engine::plan::ReauthorEntry)>>,
-    /// Das Rückgängig gilt einem Zusammenführen: Stelle des zusammengeführten Eintrags,
-    /// der vor dem Zurückholen der Teile entfernt wird.
-    undo_merge_at: Option<usize>,
+    /// Verlauf für Rückgängig und Wiederholen
+    history: history::History,
     /// Eintrag der Liste „Neue DVD“, der gerade umbenannt wird: Index, Text, Fokus schon gesetzt
     rename: Option<(usize, String, bool)>,
     /// Vorschaubilder der Einträge und die Schleife unter der Maus
@@ -571,8 +569,7 @@ impl App {
             keep_plan_on_load: false,
             marked: Default::default(),
             mark_anchor: None,
-            undo_remove: None,
-            undo_merge_at: None,
+            history: Default::default(),
             rename: None,
             thumbs: Some(thumbs::Thumbs::new(cc.egui_ctx.clone())),
             hover_loop: None,
@@ -933,8 +930,7 @@ impl App {
         // Neue DVD: Auswahl und Rückgängig gehören zur alten Liste.
         self.marked.clear();
         self.mark_anchor = None;
-        self.undo_remove = None;
-        self.undo_merge_at = None;
+        self.history.reset();
         // Neue DVD: alte Vorschaubilder gelten nicht mehr.
         if let Some(t) = self.thumbs.as_mut() {
             t.clear();
@@ -1108,14 +1104,23 @@ impl App {
         if save || save_as {
             self.save_project(save_as);
         }
-        // Entf löscht die gewählten Einträge, Strg+Z holt sie zurück. Nicht, solange ein
-        // Textfeld schreibt oder ein Dialog offen ist.
-        let dialog_open = self.backup_dlg.is_some() || self.settings_open || self.about_open || self.scene_dlg.is_some() || self.queue_open || self.result.is_some() || self.error.is_some();
+        // Entf löscht die gewählten Einträge. Nicht, solange ein Textfeld schreibt oder ein
+        // Dialog offen ist.
+        let dialog_open = self.backup_dlg.is_some() || self.settings_open || self.about_open || self.scene_dlg.is_some() || self.queue_open || self.result.is_some() || self.error.is_some() || self.cover.is_some() || self.file_check.is_some() || self.mark_conflict.is_some();
+        // Strg+Z nimmt Änderungen zurück, Strg+Y (oder Strg+Umschalt+Z) stellt sie wieder her
+        if !dialog_open && !ctx.egui_wants_keyboard_input() {
+            let (redo, undo) = ctx.input_mut(|i| {
+                let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                (redo, i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+            });
+            if undo || redo {
+                self.undo_step(redo);
+            }
+        }
         if self.plan.mode == Mode::Reauthor && !dialog_open && !ctx.egui_wants_keyboard_input() {
-            let (del, undo, f2) = ctx.input_mut(|i| {
+            let (del, f2) = ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
-                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::F2),
                 )
             });
@@ -1130,9 +1135,6 @@ impl App {
                 if !chosen.is_empty() {
                     self.remove_entries(chosen);
                 }
-            }
-            if undo {
-                self.undo_last_remove();
             }
         }
     }
@@ -1238,9 +1240,10 @@ impl App {
                     log += &format!("geteilt in {n}: {}\n", self.plan.reauthor.len());
                     let all: Vec<usize> = (0..self.plan.reauthor.len()).collect();
                     self.marked = all.iter().copied().collect();
+                    self.commit_history();
                     self.merge_selected(&d, all.clone());
                     log += &format!("zusammengeführt: {} Einträge, Name {:?}, Marken {:?}\n", self.plan.reauthor.len(), self.plan.reauthor[0].name, self.plan.reauthor[0].chapter_marks);
-                    self.undo_last_remove();
+                    self.undo_step(false);
                     log += &format!("rückgängig: {} Einträge\n", self.plan.reauthor.len());
                     self.merge_selected(&d, all);
                     log += &format!("wieder zusammengeführt: {}\n", self.plan.reauthor.len());
@@ -1588,6 +1591,25 @@ impl App {
                 self.marked = [0usize, 2].into_iter().collect();
                 self.preview.dirty = true;
             }
+            ("undokeys", 5) => {
+                self.plan.mode = Mode::Reauthor;
+                for i in 0..2 {
+                    self.plan.reauthor.push(discslim::engine::plan::ReauthorEntry::new(i, 0, 0, Default::default()));
+                }
+                self.sel = Selection::Entry(0);
+            }
+            ("undokeys", 20) => self.plan.reauthor[0].cut.start_ms = Some(2_000),
+            ("undokeys", 30) => self.plan.reauthor[1].name = Some("Neu".into()),
+            ("undokeys", 40) => self.plan.reauthor.swap(0, 1),
+            ("undokeys", n) if n % 10 == 5 && n > 40 => {
+                if let Ok(log) = std::env::var("DISCSLIM_DEV_LOG") {
+                    use std::io::Write;
+                    let list: Vec<String> = self.plan.reauthor.iter().map(|e| format!("T{} {:?} {:?}", e.title, e.cut.start_ms, e.name)).collect();
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                        let _ = writeln!(f, "Bild {n}: {list:?} | zurück {:?} | vor {:?}", self.history.label(false), self.history.label(true));
+                    }
+                }
+            }
             ("multi", 30 | 50 | 70) => {
                 let titles: Vec<usize> = self.plan.reauthor.iter().map(|e| e.title + 1).collect();
                 let line = format!(
@@ -1596,7 +1618,7 @@ impl App {
                     self.sel,
                     self.marked,
                     self.chosen_entries(),
-                    self.undo_remove.as_ref().map_or(0, |v| v.len())
+                    self.history.label(false).unwrap_or_default()
                 );
                 if let Ok(log) = std::env::var("DISCSLIM_DEV_LOG") {
                     use std::io::Write;
@@ -1609,7 +1631,7 @@ impl App {
                         let c = self.chosen_entries();
                         self.remove_entries(c);
                     }
-                    50 => self.undo_last_remove(),
+                    50 => self.undo_step(false),
                     _ => {}
                 }
             }
@@ -2050,6 +2072,19 @@ impl eframe::App for App {
     /// Cover-Dialog (linkes Ende der Schiene; mit DISCSLIM_TONE=-50,… steht der Knopf dort).
     #[cfg(debug_assertions)]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // „undokeys“: Schnitt, Name und Reihenfolge ändern, dann per Tastatur zurück und vor
+        if self.dev_state.as_deref() == Some("undokeys") {
+            let key = match self.frames {
+                60 | 70 | 80 => Some(egui::Key::Z),
+                90 | 100 => Some(egui::Key::Y),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let modifiers = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
+                raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+            }
+            return;
+        }
         if self.dev_state.as_deref() != Some("coverdbl") {
             return;
         }
@@ -2109,6 +2144,7 @@ impl eframe::App for App {
             }
         });
         self.view_dialogs(&ctx);
+        self.track_history(&ctx);
         self.pump_preview(&ctx);
         // Schleife nur, solange die Maus über dem Vorschaubild steht
         if self.hover_loop.as_ref().is_some_and(|l| !l.seen_this_frame) {

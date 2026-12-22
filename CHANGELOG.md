@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.091 · 2026-12-22 20:24
+
+- Rückgängig (Strg+Z) nimmt jetzt alle Änderungen zurück, nicht nur entfernte und zusammengeführte Einträge: Schnitte, Kapitelmarken, Blenden, Reihenfolge, Namen, Ton, Kompression und Zielgröße, bis zu 100 Schritte. Strg+Y (oder Strg+Umschalt+Z) wiederholt. Ein gezogener Regler oder ein getippter Name zählt als ein Schritt.
+- Die Knöpfe für Rückgängig und Wiederholen stehen oben in der Kopfzeile neben „Projekt speichern“; ihr Hinweis nennt den nächsten Schritt. Der bisherige Knopf unter der Liste „Neue DVD“ entfällt.
+
 ## 1.0.090 · 2026-12-22 20:21
 
 - Cover-Scan zerlegen: Schief aufgelegte Scans werden automatisch gerade gerückt (bis 5°). Der neue Regler „Neigung“ zeigt den erkannten Winkel und lässt sich auf Hundertstelgrad nachstellen; beim Ziehen erscheinen Hilfslinien. Von Hand gesetzte Rahmen bleiben dabei stehen. „Neu erkennen“ sucht auch die Neigung neu, ein Doppelklick auf den Regler schaltet sie ab.

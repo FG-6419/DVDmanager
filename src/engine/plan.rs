@@ -64,7 +64,7 @@ pub enum ItemId {
     Unused(u8),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemSettings {
     pub video: VideoMode,
     pub smoothing: Smoothing,
@@ -181,7 +181,7 @@ impl Cut {
 pub const CUT_EDGE_MS: u64 = 20;
 
 /// Ein Eintrag beim Neu-Zusammenstellen.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReauthorEntry {
     pub title: usize,
     pub first_chapter: usize,
@@ -605,6 +605,31 @@ impl Plan {
             chapters_at_cuts: false,
             mkv_cover: None,
         }
+    }
+
+    /// Gleiche Arbeit wie `other`? Verglichen wird, was Rückgängig zurücknimmt und was in ein
+    /// Projekt gehört: Einträge, Einstellungen, Zielgröße. Ansicht (Ganze DVD oder neu
+    /// zusammenstellen) und Optionen des Export-Dialogs zählen nicht.
+    pub fn same_edits(&self, other: &Plan) -> bool {
+        self.target_sectors == other.target_sectors
+            && self.chapters_at_cuts == other.chapters_at_cuts
+            && self.default_video == other.default_video
+            && self.reauthor == other.reauthor
+            && self.items.keys().chain(other.items.keys()).all(|id| self.settings(*id) == other.settings(*id))
+    }
+
+    /// Übernimmt die Arbeit aus `from`, behält aber die Optionen des Export-Dialogs.
+    pub fn take_edits(&mut self, from: Plan) {
+        *self = Plan {
+            remove_puo: self.remove_puo,
+            region_free: self.region_free,
+            split_vob: self.split_vob,
+            declick: self.declick,
+            verify: self.verify,
+            sheet_secs: self.sheet_secs,
+            mkv_cover: self.mkv_cover.take(),
+            ..from
+        };
     }
 
     /// Läuft Eintrag `i` nahtlos als Fortsetzung des vorigen weiter? Nur solange er
