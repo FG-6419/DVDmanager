@@ -224,3 +224,22 @@ fn probe_cover() {
     a.save(out.join("vorn.png")).unwrap();
     b.save(out.join("hinten.png")).unwrap();
 }
+/// Neigung echter Scans erkennen: PROBE_IMAGES=Pfade mit | getrennt; PROBE_TILTS=Grad,…
+/// dreht das Bild vorher künstlich.
+#[test]
+#[ignore]
+fn probe_tilt() {
+    use discslim::engine::cover::{CoverScan, Pose};
+    let Ok(list) = std::env::var("PROBE_IMAGES") else { return };
+    let tilts: Vec<f32> = std::env::var("PROBE_TILTS").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+    for p in list.split('|') {
+        let scan = CoverScan::load(std::path::Path::new(p)).unwrap();
+        let t0 = std::time::Instant::now();
+        let l = scan.detect();
+        println!("TILT {:>5} Grad, {:?}, Rücken {:?}, {} ms: {p}", f32::from(l.pose.tilt) / 100.0, l.crop, l.spine, t0.elapsed().as_millis());
+        for t in &tilts {
+            let turned = CoverScan::from_image(scan.small_posed(Pose { turn: l.pose.turn, tilt: (t * 100.0) as i16 }));
+            println!("TILT    {t} Grad gekippt -> {}", f32::from(turned.detect_turned(0).pose.tilt) / 100.0);
+        }
+    }
+}

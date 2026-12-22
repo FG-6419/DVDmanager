@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2};
 use egui_phosphor::regular as ic;
 
-use discslim::engine::cover::{output_paths, save, CoverLayout, CoverRects, CoverScan, Tone, OUT_WIDTH};
+use discslim::engine::cover::{output_paths, save, CoverLayout, CoverRects, CoverScan, Pose, Tone, OUT_WIDTH, TILT_MAX};
 
 use super::dialogs::modal;
 use super::style::{check, primary_button, semibold, soft_button};
@@ -37,7 +37,7 @@ struct Entry {
     path: PathBuf,
     /// Ergebnis der Erkennung (nach dem ersten Ansehen)
     layout: Option<CoverLayout>,
-    /// Von Hand gesetzte Rahmen (gelten für `layout.turn`)
+    /// Von Hand gesetzte Rahmen (gelten für `layout.pose`)
     manual: Option<CoverRects>,
     /// Wird beim Speichern zerlegt
     marked: bool,
@@ -67,9 +67,11 @@ struct View {
     load: Option<Receiver<Result<CoverScan, String>>>,
     scan: Option<Arc<CoverScan>>,
     /// Vorschaubild und wofür es gilt: Drehung, Bildverbesserung, Schwarz-/Weißpunkt
-    tex: Option<((u8, Tone, (u8, u8)), egui::TextureHandle)>,
+    tex: Option<((Pose, Tone, (u8, u8)), egui::TextureHandle)>,
     /// Schwarz-/Weißpunkt der Automatik und wofür er gilt: Drehung und Rahmen
-    levels: Option<(u8, CoverRects, (u8, u8))>,
+    levels: Option<(Pose, CoverRects, (u8, u8))>,
+    /// Hilfslinien über dem Bild, solange an der Neigung gezogen wird
+    grid: bool,
     drag: Option<Drag>,
     error: Option<String>,
 }
@@ -82,7 +84,7 @@ impl View {
             let _ = tx.send(CoverScan::load(&p2));
             ctx2.request_repaint();
         });
-        Self { load: Some(rx), scan: None, tex: None, levels: None, drag: None, error: None }
+        Self { load: Some(rx), scan: None, tex: None, levels: None, grid: false, drag: None, error: None }
     }
 }
 
@@ -206,8 +208,13 @@ pub(super) fn dev_tone_rail() -> Option<Rect> {
 /// Regler für die Bildverbesserung; ein Doppelklick auf den Knopf (oder die Schiene) setzt ihn
 /// auf 0 zurück (ein Doppelklick ins Zahlenfeld bleibt zum Eintippen). Der Regler von egui
 /// meldet selbst keine Klicks, nur Ziehen; deshalb wird der Doppelklick direkt abgefragt.
-fn tone_slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, suffix: &str) {
-    let mut resp = ui.add(egui::Slider::new(value, range).suffix(suffix));
+fn tone_slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, suffix: &str, decimals: usize) -> egui::Response {
+    let slider = egui::Slider::new(value, range)
+        .suffix(suffix)
+        .fixed_decimals(decimals)
+        .custom_formatter(move |v, _| discslim::i18n::decimal(format!("{v:.decimals$}")))
+        .custom_parser(|s| s.replace(',', ".").trim().trim_end_matches(['%', '°']).trim().parse().ok());
+    let mut resp = ui.add(slider);
     let rail = Rect::from_min_max(resp.rect.min, egui::pos2(resp.rect.left() + ui.spacing().slider_width + 4.0, resp.rect.bottom()));
     // Für den Test: Lage des ersten Reglers (Helligkeit) merken
     #[cfg(debug_assertions)]
@@ -223,7 +230,7 @@ fn tone_slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range:
         *value = T::from_f64(0.0);
         resp.mark_changed();
     }
-    resp.on_hover_text(tr!("Doppelklick: zurück auf 0", "Double-click: back to 0"));
+    resp.on_hover_text(tr!("Doppelklick: zurück auf 0", "Double-click: back to 0"))
 }
 
 fn cursor_for(edges: u8) -> CursorIcon {
@@ -251,7 +258,7 @@ impl CoverDialog {
     /// Alle markierten Scans im Hintergrund zerlegen.
     fn start_batch(&mut self, ctx: &egui::Context) {
         // (Index, Pfad, schon geladener Scan, Drehung und Rahmen – sonst automatisch)
-        type Job = (usize, PathBuf, Option<Arc<CoverScan>>, Option<(u8, CoverRects)>, Tone);
+        type Job = (usize, PathBuf, Option<Arc<CoverScan>>, Option<(Pose, CoverRects)>, Tone);
         let jobs: Vec<Job> = self
             .files
             .iter()
@@ -259,7 +266,7 @@ impl CoverDialog {
             .filter(|(_, e)| e.marked)
             .map(|(i, e)| {
                 let scan = if i == self.index { self.view.scan.clone() } else { None };
-                let preset = e.layout.zip(e.rects(self.remove_spine)).map(|(l, r)| (l.turn, r));
+                let preset = e.layout.zip(e.rects(self.remove_spine)).map(|(l, r)| (l.pose, r));
                 (i, e.path.clone(), scan, preset, Tone { auto: self.auto_tone, ..e.tone })
             })
             .collect();
@@ -282,11 +289,11 @@ impl CoverDialog {
                     None => CoverScan::load(&path).map(Arc::new),
                 };
                 let r = scan.and_then(|s| {
-                    let (turn, rects) = preset.unwrap_or_else(|| {
+                    let (pose, rects) = preset.unwrap_or_else(|| {
                         let l = s.detect();
-                        (l.turn, l.rects(spine))
+                        (l.pose, l.rects(spine))
                     });
-                    save(&s, turn, &rects, tone, &path)
+                    save(&s, pose, &rects, tone, &path)
                 });
                 if tx.send((i, r)).is_err() {
                     break;
@@ -397,19 +404,19 @@ impl App {
             let tone = Tone { auto: dlg.auto_tone, ..entry.tone };
             let levels = if tone.auto {
                 match dlg.view.levels {
-                    Some((t, r, l)) if t == layout.turn && r == rects => l,
+                    Some((t, r, l)) if t == layout.pose && r == rects => l,
                     _ => {
-                        let l = scan.auto_levels(layout.turn, &rects);
-                        dlg.view.levels = Some((layout.turn, rects, l));
+                        let l = scan.auto_levels(layout.pose, &rects);
+                        dlg.view.levels = Some((layout.pose, rects, l));
                         l
                     }
                 }
             } else {
                 (0, 255)
             };
-            let key = (layout.turn, tone, levels);
+            let key = (layout.pose, tone, levels);
             if dlg.view.tex.as_ref().is_none_or(|t| t.0 != key) {
-                let mut img = scan.small_turned(layout.turn);
+                let mut img = scan.small_posed(layout.pose);
                 tone.apply(&mut img, levels);
                 let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
                 dlg.view.tex = Some((key, ctx.load_texture("cover-scan", ci, TextureOptions::LINEAR)));
@@ -548,7 +555,8 @@ impl App {
                     let uv = |r: [f32; 4]| Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
                     painter.image(tex.id(), rect, uv([0.0, 0.0, 1.0, 1.0]), Color32::WHITE);
                     painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(160));
-                    let (fw, fh) = scan.turned_size(layout.turn);
+                    let (fw, fh) = scan.turned_size(layout.pose.turn);
+                    let grid = dlg.view.grid;
                     for (which, r, out) in [(0usize, rects.back, &out_b), (1, rects.front, &out_a)] {
                         let s = to_screen(r);
                         painter.image(tex.id(), s, uv(r), Color32::WHITE);
@@ -567,6 +575,15 @@ impl App {
                         let tr_ = Rect::from_center_size(at, galley.size() + Vec2::new(12.0, 6.0));
                         painter.rect_filled(tr_, CornerRadius::same(4), Color32::from_black_alpha(180));
                         painter.galley(tr_.min + Vec2::new(6.0, 3.0), galley, Color32::WHITE);
+                    }
+                    if grid {
+                        let line = Stroke::new(1.0, Color32::from_white_alpha(110));
+                        for k in 1..12 {
+                            painter.vline(rect.left() + rect.width() * k as f32 / 12.0, rect.y_range(), line);
+                        }
+                        for k in 1..8 {
+                            painter.hline(rect.x_range(), rect.top() + rect.height() * k as f32 / 8.0, line);
+                        }
                     }
                 }
                 _ => {
@@ -614,10 +631,10 @@ impl App {
                 ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::SUN, tr!("Helligkeit", "Brightness"));
-                tone_slider(ui, &mut tone.brightness, -50..=50, " %");
+                tone_slider(ui, &mut tone.brightness, -50..=50, " %", 0);
                 ui.add_space(12.0);
                 label(ui, ic::CIRCLE_HALF, tr!("Kontrast", "Contrast"));
-                tone_slider(ui, &mut tone.contrast, -50..=50, " %");
+                tone_slider(ui, &mut tone.contrast, -50..=50, " %", 0);
                 ui.add_space(12.0);
                 let mut on = dlg.auto_tone;
                 if check(ui, &p, &mut on, tr!("Automatisch verbessern", "Auto enhance")) {
@@ -630,10 +647,10 @@ impl App {
                 ui.spacing_mut().interact_size.x = 64.0;
                 let tone = &mut dlg.files[index].tone;
                 label(ui, ic::PALETTE, tr!("Farbton", "Hue"));
-                tone_slider(ui, &mut tone.hue, -180..=180, "°");
+                tone_slider(ui, &mut tone.hue, -180..=180, "°", 0);
                 ui.add_space(12.0);
                 label(ui, ic::DROP, tr!("Sättigung", "Saturation"));
-                tone_slider(ui, &mut tone.saturation, -100..=100, " %");
+                tone_slider(ui, &mut tone.saturation, -100..=100, " %", 0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let tone = dlg.files[index].tone;
                     let plain = tone == Tone::default();
@@ -647,6 +664,32 @@ impl App {
                     }
                 });
             });
+            // Schief aufgelegte Scans gerade rücken
+            if let (Some(s), Some(l)) = (dlg.view.scan.clone(), dlg.files[index].layout) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = 150.0;
+                    ui.spacing_mut().interact_size.x = 64.0;
+                    label(ui, ic::ANGLE, tr!("Neigung", "Tilt"));
+                    let max = f32::from(TILT_MAX) / 100.0;
+                    let mut deg = f32::from(l.pose.tilt) / 100.0;
+                    let resp = tone_slider(ui, &mut deg, -max..=max, "°", 2);
+                    let grid = resp.dragged() || resp.is_pointer_button_down_on();
+                    if grid != dlg.view.grid {
+                        dlg.view.grid = grid;
+                        ui.ctx().request_repaint();
+                    }
+                    let tilt = (deg * 100.0).round() as i16;
+                    if tilt != l.pose.tilt {
+                        let pose = Pose { tilt, ..l.pose };
+                        // Von Hand gesetzte Rahmen bleiben, sonst folgen sie der neuen Lage
+                        let e = &mut dlg.files[index];
+                        e.layout = Some(if e.manual.is_some() { CoverLayout { pose, ..l } } else { s.detect_posed(pose) });
+                        ui.ctx().request_repaint();
+                    }
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(tr!("Rückt einen schief aufgelegten Scan gerade. Wird automatisch erkannt.", "Straightens a scan that was placed at an angle. Detected automatically.")).size(12.5).color(p.muted));
+                });
+            }
             if (dlg.files[index].tone, dlg.auto_tone) != before {
                 ui.ctx().request_repaint();
             }
@@ -688,13 +731,13 @@ impl App {
             ui.horizontal(|ui| {
                 if soft_button(ui, &p, &trf!("{}  Um 180° drehen", "{}  Turn by 180°", ic::ARROW_CLOCKWISE)).clicked() && ready {
                     if let (Some(s), Some(l)) = (&dlg.view.scan, dlg.files[index].layout) {
-                        dlg.files[index].layout = Some(s.detect_turned(l.turn + 2));
+                        dlg.files[index].layout = Some(s.detect_turned(l.pose.turn + 2));
                         dlg.files[index].manual = None;
                     }
                 }
                 if soft_button(ui, &p, &trf!("{}  Neu erkennen", "{}  Detect again", ic::ARROWS_CLOCKWISE)).clicked() && ready {
                     if let (Some(s), Some(l)) = (&dlg.view.scan, dlg.files[index].layout) {
-                        dlg.files[index].layout = Some(s.detect_turned(l.turn));
+                        dlg.files[index].layout = Some(s.detect_turned(l.pose.turn));
                         dlg.files[index].manual = None;
                     }
                 }

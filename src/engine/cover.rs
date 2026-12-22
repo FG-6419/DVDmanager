@@ -14,12 +14,23 @@ pub const OUT_WIDTH: u32 = 1000;
 /// Ein DVD-Cover misst 273 × 183 mm, der Rücken etwa 14 mm (Slim-Hüllen weniger).
 const SPINE_SHARE: f32 = 14.0 / 273.0;
 
+/// Größte Neigung, die sich ausgleichen lässt (Hundertstelgrad).
+pub const TILT_MAX: i16 = 500;
+
+/// Lage eines Scans: Viertelumdrehungen und feine Neigung.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pose {
+    /// Viertelumdrehungen im Uhrzeigersinn (0..=3)
+    pub turn: u8,
+    /// Danach noch um so viele Hundertstelgrad im Uhrzeigersinn drehen (schief aufgelegt)
+    pub tilt: i16,
+}
+
 /// Aufteilung eines Scans. Alle Angaben beziehen sich auf den gedrehten Scan (liegend:
 /// Rückseite links, Vorderseite rechts) und sind Anteile von Breite bzw. Höhe (0..1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoverLayout {
-    /// Viertelumdrehungen im Uhrzeigersinn (0..=3)
-    pub turn: u8,
+    pub pose: Pose,
     /// Cover ohne Scannerrand: links, oben, rechts, unten
     pub crop: [f32; 4],
     /// Rücken: linke und rechte Kante
@@ -72,30 +83,38 @@ impl CoverScan {
         Self { full, small }
     }
 
-    /// Kleine Arbeitskopie in der Lage `turn`.
-    pub fn small_turned(&self, turn: u8) -> RgbImage {
-        rotate(&self.small, turn)
+    /// Kleine Arbeitskopie in der Lage `pose`.
+    pub fn small_posed(&self, pose: Pose) -> RgbImage {
+        straighten(rotate(&self.small, pose.turn), pose.tilt)
     }
 
-    /// Vorschlag: liegend drehen (hochkant gescannt: im Uhrzeigersinn), Rand und Rücken suchen.
+    /// Vorschlag: liegend drehen (hochkant gescannt: im Uhrzeigersinn), Neigung ausgleichen,
+    /// Rand und Rücken suchen.
     pub fn detect(&self) -> CoverLayout {
         let (w, h) = self.small.dimensions();
         self.detect_turned(if h > w { 1 } else { 0 })
     }
 
-    /// Rand und Rücken für eine vorgegebene Lage suchen.
+    /// Neigung, Rand und Rücken für vorgegebene Viertelumdrehungen suchen.
     pub fn detect_turned(&self, turn: u8) -> CoverLayout {
-        let img = self.small_turned(turn % 4);
+        let turn = turn % 4;
+        let tilt = find_tilt(&rotate(&self.small, turn));
+        self.detect_posed(Pose { turn, tilt })
+    }
+
+    /// Rand und Rücken für eine vorgegebene Lage suchen.
+    pub fn detect_posed(&self, pose: Pose) -> CoverLayout {
+        let img = self.small_posed(pose);
         let crop = find_crop(&img);
         let spine = find_spine(&img, crop);
-        CoverLayout { turn: turn % 4, crop, spine }
+        CoverLayout { pose, crop, spine }
     }
 
     /// Vorder- und Rückseite in voller Auflösung, auf `width` Pixel Breite gebracht.
     /// Mit `remove_spine` fällt der Rücken weg, sonst wird in seiner Mitte geteilt
     /// (jede Seite behält ihre Hälfte).
     pub fn split(&self, layout: &CoverLayout, width: u32, remove_spine: bool) -> (RgbImage, RgbImage) {
-        self.cut(layout.turn, &layout.rects(remove_spine), width)
+        self.cut(layout.pose, &layout.rects(remove_spine), width)
     }
 
     /// Größe des Scans in voller Auflösung, in der Lage `turn`.
@@ -109,8 +128,8 @@ impl CoverScan {
     }
 
     /// Vorder- und Rückseite aus frei gesetzten Rahmen, auf `width` Pixel Breite gebracht.
-    pub fn cut(&self, turn: u8, rects: &CoverRects, width: u32) -> (RgbImage, RgbImage) {
-        let img = rotate(&self.full, turn);
+    pub fn cut(&self, pose: Pose, rects: &CoverRects, width: u32) -> (RgbImage, RgbImage) {
+        let img = straighten(rotate(&self.full, pose.turn), pose.tilt);
         let (w, h) = img.dimensions();
         let px = |f: f32, n: u32| ((f.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
         let part = |r: [f32; 4]| -> RgbImage {
@@ -133,6 +152,94 @@ fn rotate(img: &RgbImage, turn: u8) -> RgbImage {
         3 => imageops::rotate270(img),
         _ => img.clone(),
     }
+}
+
+/// Dreht um `tilt` Hundertstelgrad im Uhrzeigersinn um die Mitte. Die Größe bleibt; frei
+/// werdende Ecken werden weiß wie der Scannerrand.
+fn straighten(img: RgbImage, tilt: i16) -> RgbImage {
+    if tilt == 0 {
+        return img;
+    }
+    let (w, h) = img.dimensions();
+    let (sin, cos) = (f64::from(tilt) / 100.0).to_radians().sin_cos();
+    let (cx, cy) = (f64::from(w.saturating_sub(1)) / 2.0, f64::from(h.saturating_sub(1)) / 2.0);
+    let src = img.as_raw();
+    let stride = w as usize * 3;
+    let mut out = RgbImage::from_pixel(w, h, image::Rgb([255, 255, 255]));
+    for (y, row) in out.chunks_exact_mut(stride.max(1)).enumerate() {
+        let dy = y as f64 - cy;
+        for (x, px) in row.chunks_exact_mut(3).enumerate() {
+            let dx = x as f64 - cx;
+            let (sx, sy) = (dx * cos + dy * sin + cx, dy * cos - dx * sin + cy);
+            if sx < 0.0 || sy < 0.0 || sx > f64::from(w - 1) || sy > f64::from(h - 1) {
+                continue;
+            }
+            let (x0, y0) = (sx as usize, sy as usize);
+            let (fx, fy) = ((sx - x0 as f64) as f32, (sy - y0 as f64) as f32);
+            let right = if x0 + 1 < w as usize { 3 } else { 0 };
+            let down = if y0 + 1 < h as usize { stride } else { 0 };
+            let at = y0 * stride + x0 * 3;
+            for c in 0..3 {
+                let p = |o: usize| f32::from(src[at + o + c]);
+                let top = p(0) + (p(right) - p(0)) * fx;
+                let bottom = p(down) + (p(down + right) - p(down)) * fx;
+                px[c] = (top + (bottom - top) * fy).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Neigung, die ein schief aufgelegtes Cover gerade rückt (Hundertstelgrad): Gesucht wird
+/// der Winkel, bei dem sich die Kanten (Rand, Rücken, Schrift, Bilder) in möglichst wenigen
+/// Spalten und Zeilen sammeln. 0, wenn das Cover gerade liegt oder nichts Eindeutiges da ist.
+fn find_tilt(img: &RgbImage) -> i16 {
+    let g = gray(img);
+    let (w, h) = g.dimensions();
+    if w < 100 || h < 100 {
+        return 0;
+    }
+    // Kanten: Lage quer zur Kante und entlang der Kante, jeweils ab der Bildmitte
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (mut upright, mut level) = (Vec::new(), Vec::new());
+    for y in 1..h {
+        for x in 1..w {
+            let v = i32::from(g.get_pixel(x, y)[0]);
+            let dx = (v - i32::from(g.get_pixel(x - 1, y)[0])).abs();
+            let dy = (v - i32::from(g.get_pixel(x, y - 1)[0])).abs();
+            if dx > 40 && dx > 2 * dy {
+                upright.push((x as f32 - cx, y as f32 - cy));
+            } else if dy > 40 && dy > 2 * dx {
+                level.push((y as f32 - cy, -(x as f32 - cx)));
+            }
+        }
+    }
+    if upright.len() + level.len() < 500 {
+        return 0;
+    }
+    let size = (w + h) as usize + 8;
+    let mid = size as f32 / 2.0;
+    let score = |tilt: i16| -> f64 {
+        let (sin, cos) = (f32::from(tilt) / 100.0).to_radians().sin_cos();
+        [&upright, &level]
+            .into_iter()
+            .map(|pts| {
+                let mut bins = vec![0u32; size];
+                for (across, along) in pts {
+                    bins[((across * cos - along * sin + mid) as usize).min(size - 1)] += 1;
+                }
+                bins.iter().map(|n| f64::from(*n) * f64::from(*n)).sum::<f64>()
+            })
+            .sum()
+    };
+    let best_of = |list: &mut dyn Iterator<Item = i16>| list.map(|t| (score(t), t)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, 0));
+    let coarse = best_of(&mut (-TILT_MAX..=TILT_MAX).step_by(10)).1;
+    let (top, fine) = best_of(&mut (coarse - 10..=coarse + 10).step_by(2));
+    // Unter einem Zehntelgrad oder ohne deutlichen Gewinn bleibt der Scan, wie er ist
+    if fine.abs() < 10 || top < score(0) * 1.05 {
+        return 0;
+    }
+    fine.clamp(-TILT_MAX, TILT_MAX)
 }
 
 /// Wo die gespeicherten Seiten landen: neben dem Scan, mit „_a“ (vorn) und „_b“ (hinten).
@@ -236,8 +343,8 @@ pub fn apply_lut(img: &mut RgbImage, lut: &[u8; 256]) {
 impl CoverScan {
     /// Schwarz- und Weißpunkt für die automatische Korrektur: die Helligkeit, unter bzw. über
     /// der 0,5 % der Bildpunkte in den beiden Rahmen liegen (Scannerrand bleibt außen vor).
-    pub fn auto_levels(&self, turn: u8, rects: &CoverRects) -> (u8, u8) {
-        let img = self.small_turned(turn);
+    pub fn auto_levels(&self, pose: Pose, rects: &CoverRects) -> (u8, u8) {
+        let img = self.small_posed(pose);
         let (w, h) = img.dimensions();
         let mut hist = [0u64; 256];
         for r in [rects.back, rects.front] {
@@ -280,10 +387,10 @@ impl CoverScan {
 }
 
 /// Zerlegt und speichert; liefert die Pfade (vorn, hinten).
-pub fn save(scan: &CoverScan, turn: u8, rects: &CoverRects, tone: Tone, src: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let (mut front, mut back) = scan.cut(turn, rects, OUT_WIDTH);
+pub fn save(scan: &CoverScan, pose: Pose, rects: &CoverRects, tone: Tone, src: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let (mut front, mut back) = scan.cut(pose, rects, OUT_WIDTH);
     if !tone.is_neutral() {
-        let levels = if tone.auto { scan.auto_levels(turn, rects) } else { (0, 255) };
+        let levels = if tone.auto { scan.auto_levels(pose, rects) } else { (0, 255) };
         tone.apply(&mut front, levels);
         tone.apply(&mut back, levels);
     }
@@ -432,7 +539,7 @@ mod tests {
     fn finds_border_and_spine() {
         let scan = CoverScan::from_image(sample());
         let l = scan.detect();
-        assert_eq!(l.turn, 0);
+        assert_eq!(l.pose, Pose::default());
         let w = 586.0;
         assert!((l.crop[0] * w - 20.0).abs() <= 1.0 && (l.crop[2] * w - 566.0).abs() <= 1.0, "{l:?}");
         assert!((l.spine.0 * w - 279.0).abs() <= 2.0 && (l.spine.1 * w - 307.0).abs() <= 2.0, "{l:?}");
@@ -443,7 +550,7 @@ mod tests {
         // Hochkant gescannt wie üblich: Vorderseite oben (gegen den Uhrzeigersinn gedreht)
         let scan = CoverScan::from_image(imageops::rotate270(&sample()));
         let l = scan.detect();
-        assert_eq!(l.turn, 1);
+        assert_eq!(l.pose, Pose { turn: 1, tilt: 0 });
         let (front, back) = scan.split(&l, 100, true);
         assert_eq!(front.width(), 100);
         // Vorderseite grünlich, Rückseite bläulich
@@ -473,12 +580,26 @@ mod tests {
     }
 
     #[test]
+    fn tilted_scan_is_straightened() {
+        // Doppelt so groß, damit Zehntelgrade sichtbar werden
+        let big = imageops::resize(&sample(), 1172, 792, FilterType::Nearest);
+        for tilt in [130i16, -240] {
+            let scan = CoverScan::from_image(straighten(big.clone(), tilt));
+            let l = scan.detect();
+            assert!((l.pose.tilt + tilt).abs() <= 10, "geneigt {tilt}, erkannt {}", l.pose.tilt);
+            // Rand und Rücken liegen danach wieder wie beim geraden Scan
+            assert!((l.crop[0] * 586.0 - 20.0).abs() <= 3.0 && (l.crop[2] * 586.0 - 566.0).abs() <= 3.0, "{l:?}");
+            assert!((l.spine.0 * 586.0 - 279.0).abs() <= 3.0 && (l.spine.1 * 586.0 - 307.0).abs() <= 3.0, "{l:?}");
+        }
+    }
+
+    #[test]
     fn free_rects_are_cut() {
         let scan = CoverScan::from_image(sample());
         let (w, h) = (586.0, 396.0);
         // Vorderseite: 200 × 100 px, Rückseite: 100 × 200 px
         let rects = CoverRects { back: [30.0 / w, 20.0 / h, 130.0 / w, 220.0 / h], front: [320.0 / w, 20.0 / h, 520.0 / w, 120.0 / h] };
-        let (front, back) = scan.cut(0, &rects, 100);
+        let (front, back) = scan.cut(Pose::default(), &rects, 100);
         assert_eq!((front.width(), front.height()), (100, 50));
         assert_eq!((back.width(), back.height()), (100, 200));
         assert!(back.pixels().all(|p| p[2] > p[1]), "hinten blau");
@@ -535,7 +656,7 @@ mod tests {
         });
         let scan = CoverScan::from_image(img);
         let rects = CoverRects { back: [0.0, 0.0, 0.5, 1.0], front: [0.5, 0.0, 1.0, 1.0] };
-        let (lo, hi) = scan.auto_levels(0, &rects);
+        let (lo, hi) = scan.auto_levels(Pose::default(), &rects);
         assert!((60..=62).contains(&lo) && (188..=190).contains(&hi), "{lo} {hi}");
     }
 

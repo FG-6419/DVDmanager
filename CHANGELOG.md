@@ -2,6 +2,10 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.090 · 2026-12-22 20:21
+
+- Cover-Scan zerlegen: Schief aufgelegte Scans werden automatisch gerade gerückt (bis 5°). Der neue Regler „Neigung“ zeigt den erkannten Winkel und lässt sich auf Hundertstelgrad nachstellen; beim Ziehen erscheinen Hilfslinien. Von Hand gesetzte Rahmen bleiben dabei stehen. „Neu erkennen“ sucht auch die Neigung neu, ein Doppelklick auf den Regler schaltet sie ab.
+
 ## 1.0.089 · 2026-12-22 20:17
 
 - MKV-Export: Benannte Einträge der Liste „Neue DVD“ geben ihrem Kapitel den Namen; Kapitel ohne eigenen Namen heißen weiter „Kapitel 2“, „Kapitel 3“ usw.
