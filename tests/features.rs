@@ -566,10 +566,16 @@ fn mkv_with_chapters() {
     let mut plan = Plan::new(NO_TARGET);
     plan.mode = Mode::Reauthor;
     plan.chapters_at_cuts = true;
+    // Inhalt mit PNG-Kennung genügt: eingebettet wird unverändert
+    let cover = w.join("bild.png");
+    let cover_data = [&[0x89u8, b'P', b'N', b'G', 13, 10, 26, 10][..], &[7u8; 300][..]].concat();
+    std::fs::write(&cover, &cover_data).unwrap();
+    plan.mkv_cover = Some(cover);
     let mut lens = Vec::new();
     for (k, (a, b, exact)) in parts.iter().enumerate() {
         let mut e = ReauthorEntry::new(ti, 0, last, ItemSettings::default());
         e.cut = Cut { start_ms: Some(*a), end_ms: Some(*b), exact: *exact, remove: false };
+        e.name = (k > 0).then(|| format!("Szene {k} ä"));
         if k == 2 {
             e.chapter_marks = Some(vec![a + (b - a) / 2]);
         }
@@ -586,6 +592,14 @@ fn mkv_with_chapters() {
     for (c, m) in chapters.iter().zip(want) {
         assert!(c.abs_diff(m) <= 600, "Kapitel bei {c} statt {m}");
     }
+    // Benannte Einträge geben ihrem Kapitel den Namen, die übrigen zählen durch
+    let d = std::fs::read(&out).unwrap();
+    let has = |t: &[u8]| d.windows(t.len()).any(|x| x == t);
+    for n in ["Kapitel 1", "Szene 1 ä", "Szene 2 ä", "Kapitel 4"] {
+        assert!(has(n.as_bytes()), "Kapitelname {n} fehlt");
+    }
+    assert!(!has(b"Kapitel 2") && !has(b"Kapitel 3"));
+    assert!(has(b"cover.png") && has(b"image/png") && has(&cover_data), "Titelbild fehlt");
     let sum: u64 = lens.iter().sum();
     assert!((duration - sum as f64).abs() < 1_000.0, "Dauer {duration} statt {sum}");
     // 25 Bilder je Sekunde (PAL)
@@ -1791,4 +1805,53 @@ fn reject_mkv_without_mpeg2() {
     let err = discslim::engine::import::open_source(&path, &mut |_, _| true).err().expect("sollte abgelehnt werden");
     println!("Meldung: {err}");
     assert!(err.contains("MPEG-2") && err.contains("V_MPEG4/ISO/AVC"), "{err}");
+}
+
+/// Bildluecken in Quelle und MKV vergleichen: PROBE_ISO=Pfad, PROBE_TITLES=n (Vorgabe 4).
+#[test]
+#[ignore]
+fn probe_video_gaps() {
+    let Ok(path) = std::env::var("PROBE_ISO") else { return };
+    let n: usize = std::env::var("PROBE_TITLES").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let disc = open_analysed(Path::new(&path));
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    let mut base = 0i64; // Zeit in der Ausgabe (90 kHz)
+    let list: Vec<usize> = (0..disc.titles.len()).filter(|i| disc.titles[*i].ms > 60_000).skip(std::env::var("PROBE_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0)).take(n).collect();
+    for ti in list {
+        let t = &disc.titles[ti];
+        let mut e = ReauthorEntry::new(ti, 0, t.chapters.len() - 1, ItemSettings::default());
+        e.cut = Cut { start_ms: Some(0), end_ms: Some(t.ms.min(480_000)), exact: true, remove: false };
+        println!("Titel {ti}: {} ms, {} Kapitel, {} Zellen, Ausgabe ab {} ms", t.ms, t.chapters.len(), t.cells.len(), base / 90);
+        discslim::engine::cut::entry_stream(&disc, &e, false, |ev| {
+            if let discslim::engine::cut::StreamEvent::Vobu(v) = ev {
+                let d = &v.data;
+                let (s, end) = (i64::from(be32(d, PCI_OFF + 12)), i64::from(be32(d, PCI_OFF + 16)));
+                let se = i64::from(be32(d, PCI_OFF + 20));
+                let mut es = Vec::new();
+                for p in d.chunks_exact(SECTOR) {
+                    if let Some(x) = (!is_nav(p) && is_pack(p)).then(|| parse_video(p)).flatten() {
+                        es.extend_from_slice(x.payload);
+                    }
+                }
+                let pics = es.windows(4).filter(|w| *w == [0, 0, 1, 0]).count();
+                let seq_end = es.windows(4).any(|w| w == [0, 0, 1, 0xB7]);
+                let len = end - s;
+                let step = if len > 0 && pics > 0 { len / pics as i64 } else { 0 };
+                if step > 4_600 || pics == 0 || len <= 0 || (se != 0 && seq_end) {
+                    println!("  Ausgabe {} ms (Titel {} ms): VOBU {} ms laut DVD, {pics} Bilder, Sequenzende {seq_end}, se_ptm {}", base / 90, v.out_t0_ms, len / 90, (se - s) / 90);
+                }
+                base += len;
+            }
+            Ok(())
+        })
+        .unwrap();
+        plan.reauthor.push(e);
+    }
+    let w = work(&format!("bildluecken_{}", std::process::id()));
+    let out = w.join("probe.mkv");
+    run_backup(disc, plan, Output::Mkv { path: out.clone() });
+    let (ch, ..) = check_mkv(&out);
+    println!("Kapitel {ch:?}");
+    let _ = std::fs::remove_dir_all(&w);
 }

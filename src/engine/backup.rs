@@ -840,8 +840,9 @@ fn cell_flags(raw: &[u8], pgc_off: usize, cell_idx: usize) -> [u8; 4] {
 
 /// Schreibt die gewählten Titel in Abspielreihenfolge in eine einzige VOB-Datei.
 /// mpeg: Some(gewünschte Tonspur) für die Ausgabe als schlichter MPEG-2-Strom.
-/// `chapters`: bekommt die Kapitelanfänge (90-kHz-Zeitstempel der Ausgabe), für MKV.
-fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Option<u8>>, chapters: &mut Vec<i64>) -> Res<u64> {
+/// `chapters`: bekommt die Kapitelanfänge für MKV; ein benannter Eintrag gibt seinem
+/// ersten Kapitel den Namen.
+fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Option<u8>>, chapters: &mut Vec<crate::engine::mkv::Chapter>) -> Res<u64> {
     if plan.reauthor.is_empty() {
         return Err(tr!("Es wurde kein Titel für die Datei ausgewählt.", "No title has been chosen for the file.").into());
     }
@@ -910,6 +911,7 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
                 StreamEvent::Vobu(item) => item,
             };
             let mut chapter = entry_start && entry_chapter;
+            let name = if chapter { entry.name.clone() } else { None };
             if !entry_start {
                 match &marks {
                     Some(m) => {
@@ -942,7 +944,8 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
             retimer.apply(&mut out.data);
             if chapter && out.data.len() >= SECTOR {
                 // Anfang der VOBU laut Navigationspaket, schon auf der Zeitachse der Datei
-                chapters.push(i64::from(crate::dvd::be32(&out.data, crate::dvd::vob::PCI_OFF + 12)));
+                let at = i64::from(crate::dvd::be32(&out.data, crate::dvd::vob::PCI_OFF + 12));
+                chapters.push(crate::engine::mkv::Chapter { at, name });
             }
             if mpeg.is_some() {
                 // Nur Bild und Ton bleiben übrig.
@@ -998,6 +1001,15 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
         })?;
     }
     Ok(u64::from(new_pos))
+}
+
+/// Liest das Titelbild für die MKV-Datei und prüft, ob es ein JPEG oder PNG ist.
+fn read_cover(path: &Path) -> Res<Vec<u8>> {
+    let data = std::fs::read(path).map_err(|e| trf!("Das Titelbild lässt sich nicht lesen: {}: {e}", "The cover picture cannot be read: {}: {e}", path.display()))?;
+    if crate::engine::mkv::cover_kind(&data).is_none() {
+        return Err(trf!("Das Titelbild {} ist weder JPEG noch PNG.", "The cover picture {} is neither JPEG nor PNG.", path.display()));
+    }
+    Ok(data)
 }
 
 /// Sprachen und Untertitel-Farben für die MKV-Ausgabe, aus den Titeln der Einträge.
@@ -1160,6 +1172,11 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
     };
     if let Some((path, mpeg, mkv)) = single {
         guard_source(disc, &req.output, path)?;
+        // Titelbild gleich lesen: fehlt es, soll das nicht erst nach dem langen Export auffallen
+        let cover = match req.plan.mkv_cover.as_ref().filter(|_| mkv) {
+            Some(p) => Some(read_cover(p)?),
+            None => None,
+        };
         let stream_path = if mkv { path.with_extension("mkv-arbeitsdatei.vob") } else { path.clone() };
         let mut ctx = Ctx {
             tx,
@@ -1203,7 +1220,8 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
                 }
                 !cancel.load(Ordering::Relaxed)
             };
-            let meta = mkv_meta(disc, &req.plan);
+            let mut meta = mkv_meta(disc, &req.plan);
+            meta.cover = cover;
             let res = crate::engine::mkv::remux(&stream_path, path, &chapters, &meta, &mut progress);
             let _ = std::fs::remove_file(&stream_path);
             match res {

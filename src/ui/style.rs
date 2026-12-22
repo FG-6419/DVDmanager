@@ -379,6 +379,17 @@ pub fn check(ui: &mut Ui, p: &Pal, on: &mut bool, text: &str) -> bool {
 }
 
 /// Kleine Pille mit Farbpunkt für Legenden.
+/// Kürzt einen Text auf höchstens `max` Zeichen (mit „…“ in der Mitte).
+pub fn elide(text: &str, max: usize) -> String {
+    let c: Vec<char> = text.chars().collect();
+    if c.len() <= max {
+        return text.to_string();
+    }
+    let head = max * 2 / 3;
+    let tail = max.saturating_sub(head + 1);
+    c[..head].iter().chain(&['…']).chain(&c[c.len() - tail..]).collect()
+}
+
 pub fn legend(ui: &mut Ui, p: &Pal, color: Color32, label: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

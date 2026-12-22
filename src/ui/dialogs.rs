@@ -89,6 +89,50 @@ pub(super) fn progress_bar(ui: &mut Ui, p: &style::Pal, f: f32) {
     ui.painter().rect_filled(fill, CornerRadius::same(5), p.accent);
 }
 
+/// Schon zerlegtes Cover zur Quelle oder zum Ziel: „Name_a.jpg“ daneben.
+fn suggest_cover(origin: &Path, target: &Path) -> Option<PathBuf> {
+    [origin, target].into_iter().find_map(|p| {
+        let c = discslim::engine::cover::output_paths(p).0;
+        c.is_file().then_some(c)
+    })
+}
+
+/// Zeile „Titelbild“ für die MKV-Datei: wählen, entfernen, gefundenes Cover übernehmen.
+fn cover_row(ui: &mut Ui, p: &style::Pal, cover: &mut Option<PathBuf>, origin: &Path, target: &Path, start_dir: &Path) {
+    let name = |c: &Path| c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr!("Titelbild:", "Cover picture:")).color(p.muted));
+        match cover.clone() {
+            Some(c) => {
+                let there = c.is_file();
+                let text = if there { name(&c) } else { trf!("{}  {} fehlt", "{}  {} is missing", ic::WARNING, name(&c)) };
+                ui.add(egui::Label::new(RichText::new(text).color(if there { p.text } else { p.bad })).truncate()).on_hover_text(c.display().to_string());
+                if style::icon_button(ui, p, ic::X, tr!("Kein Titelbild einbetten", "Do not embed a cover picture")).clicked() {
+                    *cover = None;
+                }
+            }
+            None => {
+                if let Some(found) = suggest_cover(origin, target) {
+                    let label = trf!("{}  {} verwenden", "{}  Use {}", ic::IMAGE, name(&found));
+                    if soft_button(ui, p, &style::elide(&label, 52)).on_hover_text(found.display().to_string()).clicked() {
+                        *cover = Some(found);
+                    }
+                }
+                if soft_button(ui, p, &trf!("{}  Wählen", "{}  Choose", ic::FOLDER_OPEN))
+                    .on_hover_text(tr!("Ein Bild (JPG oder PNG) in die MKV-Datei einbetten; viele Player und Mediatheken zeigen es als Cover an", "Embed a picture (JPG or PNG) in the MKV file; many players and media libraries show it as the cover"))
+                    .clicked()
+                {
+                    let dir = origin.parent().filter(|d| d.is_dir()).unwrap_or(start_dir);
+                    if let Some(f) = rfd::FileDialog::new().set_title(tr!("Titelbild wählen", "Choose cover picture")).add_filter(tr!("Bild", "Image"), &["jpg", "jpeg", "png"]).set_directory(dir).pick_file() {
+                        *cover = Some(f);
+                    }
+                }
+            }
+        }
+    });
+}
+
 impl App {
     pub(super) fn open_backup_dialog(&mut self) {
         // Zuletzt gewählten Ort wieder anbieten (sonst das Hauptverzeichnis zum Speichern)
@@ -317,6 +361,10 @@ impl App {
                     }
                 }
             });
+
+            if dlg.kind == OutputKind::Mkv {
+                cover_row(ui, &p, &mut self.plan.mkv_cover, &disc.source.origin, Path::new(&dlg.mkv), &start_dir);
+            }
 
             if file_kind {
                 ui.add_space(8.0);

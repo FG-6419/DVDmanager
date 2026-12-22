@@ -470,6 +470,8 @@ pub struct Plan {
     /// Neu zusammenstellen: Einträge zu einem Titel zusammenfassen, jeder Eintrag
     /// beginnt dort ein Kapitel (Kapitelmarke an jedem Schnitt).
     pub chapters_at_cuts: bool,
+    /// Titelbild (JPEG/PNG), das beim MKV-Export in die Datei eingebettet wird
+    pub mkv_cover: Option<std::path::PathBuf>,
 }
 
 /// Ton, der nur aus einem Lautsprecher kommt: einen Kanal auf beide Seiten kopieren.
@@ -601,6 +603,7 @@ impl Plan {
             verify: true,
             sheet_secs: None,
             chapters_at_cuts: false,
+            mkv_cover: None,
         }
     }
 

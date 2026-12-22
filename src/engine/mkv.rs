@@ -27,6 +27,7 @@ const TRACKS: u32 = 0x1654_AE6B;
 const CHAPTERS: u32 = 0x1043_A770;
 const CLUSTER: u32 = 0x1F43_B675;
 const CUES: u32 = 0x1C53_BB6B;
+const ATTACHMENTS: u32 = 0x1941_A469;
 const DURATION: u32 = 0x4489;
 
 fn id_bytes(id: u32) -> Vec<u8> {
@@ -355,6 +356,50 @@ pub struct MkvMeta {
     pub subs: Vec<(u8, String)>,
     /// Farbtabelle der Untertitel als RGB
     pub palette: Option<[u32; 16]>,
+    /// Titelbild (JPEG oder PNG), wird als Anhang „cover“ eingebettet
+    pub cover: Option<Vec<u8>>,
+}
+
+/// Anfang eines Kapitels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chapter {
+    /// 90-kHz-Zeitstempel des Programmstroms
+    pub at: i64,
+    /// Eigener Name; sonst heißt es „Kapitel n“
+    pub name: Option<String>,
+}
+
+/// Kapitel der Datei: Zeiten ab `base`, das erste immer bei null; zu dicht liegende (unter
+/// einer Sekunde) fallen zusammen, ein eigener Name bleibt dabei erhalten.
+fn chapter_list(chapters: &[Chapter], base: i64) -> Vec<(i64, Option<String>)> {
+    let mut list: Vec<(i64, Option<String>)> = chapters
+        .iter()
+        .map(|c| ((c.at - base).max(0), c.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)))
+        .collect();
+    list.sort_by_key(|c| c.0);
+    let mut out: Vec<(i64, Option<String>)> = vec![(0, None)];
+    for (t, name) in list {
+        match out.last_mut() {
+            Some(l) if t - l.0 < 90_000 => {
+                if l.1.is_none() {
+                    l.1 = name;
+                }
+            }
+            _ => out.push((t, name)),
+        }
+    }
+    out
+}
+
+/// Art eines Titelbilds nach seinem Inhalt: Dateiname und Typ des Anhangs.
+pub fn cover_kind(data: &[u8]) -> Option<(&'static str, &'static str)> {
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("cover.jpg", "image/jpeg"))
+    } else if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some(("cover.png", "image/png"))
+    } else {
+        None
+    }
 }
 
 /// Zweibuchstabiges Sprachkürzel (ISO 639-1) als dreibuchstabiges (ISO 639-2/B) für Matroska.
@@ -397,10 +442,10 @@ fn lang_els(code: &str) -> Vec<u8> {
 }
 
 /// Packt `src` (MPEG-2-Programmstrom bzw. VOB) in die MKV-Datei `dst`, mit Bild, allen
-/// Tonspuren und allen Untertiteln (VobSub). `chapters`: Kapitelanfänge als
-/// 90-kHz-Zeitstempel des Programmstroms. Liefert die Größe in Bytes.
+/// Tonspuren und allen Untertiteln (VobSub), dazu Kapiteln und Titelbild. Liefert die
+/// Größe in Bytes.
 /// `progress` bekommt den Anteil 0..1 und liefert false zum Abbrechen.
-pub fn remux(src: &Path, dst: &Path, chapters: &[i64], meta: &MkvMeta, progress: &mut dyn FnMut(f32) -> bool) -> Res<u64> {
+pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progress: &mut dyn FnMut(f32) -> bool) -> Res<u64> {
     let total = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len().max(1);
 
     // 1) Formate am Anfang lesen
@@ -531,13 +576,8 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[i64], meta: &MkvMeta, progress:
         Vec::new()
     } else {
         let mut ed = [uint(0x45BC, 1), uint(0x45DB, 1)].concat();
-        let mut times: Vec<i64> = chapters.iter().map(|c| (c - base).max(0)).collect();
-        times.sort_unstable();
-        // Kapitel 1 beginnt immer am Anfang; zu dicht liegende Marken entfallen.
-        times.insert(0, 0);
-        times.dedup_by(|b, a| *b - *a < 90_000);
-        for (k, t) in times.iter().enumerate() {
-            let name = trf!("Kapitel {}", "Chapter {}", k + 1);
+        for (k, (t, name)) in chapter_list(chapters, base).iter().enumerate() {
+            let name = name.clone().unwrap_or_else(|| trf!("Kapitel {}", "Chapter {}", k + 1));
             let display = [text(0x85, &name), text(0x437C, "und")].concat();
             let atom = [
                 uint(0x73C4, k as u64 + 1),
@@ -552,24 +592,37 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[i64], meta: &MkvMeta, progress:
         el(CHAPTERS, &el(0x45B9, &ed))
     };
 
-    // Wegweiser: Info, Spuren, Kapitel, Cues (Lage der Cues wird am Ende eingetragen).
+    let cover_el = match meta.cover.as_ref().and_then(|c| cover_kind(c).map(|k| (c, k))) {
+        Some((data, (name, mime))) => {
+            let file = [text(0x466E, name), text(0x4660, mime), uint(0x46AE, 1), el(0x465C, data)].concat();
+            el(ATTACHMENTS, &el(0x61A7, &file))
+        }
+        None => Vec::new(),
+    };
+
+    // Wegweiser: Info, Spuren, Kapitel, Titelbild, Cues (Lage der Cues wird am Ende eingetragen).
     // Lagen haben feste acht Bytes, die Länge des Wegweisers steht also vorher fest.
     let seek = |id: u32, pos: u64| el(SEEK, &[el(SEEK_ID, &id_bytes(id)), uint8(SEEK_POS, pos)].concat());
     let mut ids = vec![INFO, TRACKS];
     if !chapters_el.is_empty() {
         ids.push(CHAPTERS);
     }
+    if !cover_el.is_empty() {
+        ids.push(ATTACHMENTS);
+    }
     ids.push(CUES);
     let head_len = el(SEEK_HEAD, &ids.iter().map(|id| seek(*id, 0)).collect::<Vec<_>>().concat()).len() as u64;
     let info_pos = head_len;
     let tracks_pos = info_pos + info.len() as u64;
     let chapters_pos = tracks_pos + tracks.len() as u64;
+    let cover_pos = chapters_pos + chapters_el.len() as u64;
     let entries: Vec<Vec<u8>> = ids
         .iter()
         .map(|id| match *id {
             INFO => seek(INFO, info_pos),
             TRACKS => seek(TRACKS, tracks_pos),
             CHAPTERS => seek(CHAPTERS, chapters_pos),
+            ATTACHMENTS => seek(ATTACHMENTS, cover_pos),
             _ => seek(CUES, 0),
         })
         .collect();
@@ -581,6 +634,7 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[i64], meta: &MkvMeta, progress:
     out.put(&info)?;
     out.put(&tracks)?;
     out.put(&chapters_el)?;
+    out.put(&cover_el)?;
 
     // 3) Gruppen und Ton in Clustern
     let mut d = Demux::new();
@@ -603,7 +657,14 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[i64], meta: &MkvMeta, progress:
             if g.pics.is_empty() {
                 continue;
             }
-            let Some((times, start, end)) = picture_times(&g, ft, last_end) else { continue };
+            let Some((mut times, mut start, mut end)) = picture_times(&g, ft, last_end) else { continue };
+            // Manche DVDs tragen am Titelende ein Bild mit falschem Zeitstempel. Eine Gruppe
+            // darf nie deutlich vor dem Ende der vorigen liegen, sonst liefe die Datei rückwärts.
+            if let Some(back) = last_end.map(|l| l - start).filter(|b| *b > 9_000) {
+                times.iter_mut().for_each(|t| *t += back);
+                start += back;
+                end += back;
+            }
             last_end = Some(end);
             pending.push_back((g, times, start, end));
         }
@@ -758,6 +819,22 @@ mod tests {
         assert_eq!(uint(0x4286, 1), vec![0x42, 0x86, 0x81, 0x01]);
         assert_eq!(id_bytes(0xA3), vec![0xA3]);
         assert_eq!(id_bytes(SEGMENT), vec![0x18, 0x53, 0x80, 0x67]);
+    }
+
+    #[test]
+    fn chapters_keep_their_names() {
+        let c = |at: i64, name: &str| Chapter { at, name: (!name.is_empty()).then(|| name.to_string()) };
+        // Der erste Eintrag beginnt wenige Bilder nach dem Anfang: sein Name gehört zu Kapitel 1
+        let list = chapter_list(&[c(45_300, "Anfang"), c(900_000, ""), c(1_800_000, " Ende "), c(1_830_000, "zu dicht")], 45_000);
+        assert_eq!(list, vec![(0, Some("Anfang".into())), (855_000, None), (1_755_000, Some("Ende".into()))]);
+        assert_eq!(chapter_list(&[c(900_045_000, "")], 45_000).len(), 2);
+    }
+
+    #[test]
+    fn cover_is_recognised_by_content() {
+        assert_eq!(cover_kind(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap().1, "image/jpeg");
+        assert_eq!(cover_kind(&[0x89, b'P', b'N', b'G', 13]).unwrap().0, "cover.png");
+        assert!(cover_kind(b"GIF89a").is_none());
     }
 
     #[test]

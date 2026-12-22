@@ -2,6 +2,12 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.089 · 2026-12-22 20:17
+
+- MKV-Export: Benannte Einträge der Liste „Neue DVD“ geben ihrem Kapitel den Namen; Kapitel ohne eigenen Namen heißen weiter „Kapitel 2“, „Kapitel 3“ usw.
+- MKV-Export: Ein Titelbild (JPG oder PNG) lässt sich in die Datei einbetten. Liegt neben Quelle oder Ziel schon ein zerlegtes Cover („Name_a.jpg“), schlägt der Export-Dialog es vor. Das Titelbild wird im Projekt gespeichert.
+- MKV-Export: Trägt ein Bild auf der DVD einen falschen Zeitstempel (gesehen am Ende einer Diashow), lief die Datei an dieser Stelle zeitlich zurück. Solche Bilder schließen jetzt an das vorige an.
+
 ## 1.0.088 · 2026-12-16 10:51
 
 - README (Deutsch und Englisch) um die neuen Funktionen ergänzt: Schnittmodi Behalten/Ausschneiden, Teilen und Zusammenführen von Einträgen, einstellbarer Mindestabstand der Kapitelmarken, Ton auf beide Seiten, Tonversatz und Kamerawinkel je Titel, mehrere Quelldateien und MKV als Quelle, MKV mit allen Spuren und Kapitel je Eintrag, Einzeldateien je Eintrag, „Datei prüfen“, zoombare Zeitleiste und „Cover-Scans zerlegen“.
