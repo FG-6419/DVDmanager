@@ -1385,6 +1385,13 @@ impl App {
                     dlg.separate = state != "backupfile";
                 }
             }
+            // „coverintro“: MKV-Export mit Titelbild (DISCSLIM_COVER) und Vorspann
+            ("coverintro", 5) => {
+                self.prefs.backup_kind = OutputKind::Mkv;
+                self.plan.mkv_cover = std::env::var_os("DISCSLIM_COVER").map(PathBuf::from);
+                self.plan.mkv_intro = Some(Default::default());
+                self.open_backup_dialog();
+            }
             ("about", 5) => self.about_open = true,
             ("timeline" | "timelinezoom" | "timelineoff", 5) => {
                 self.prefs.timeline_open = state != "timelineoff";

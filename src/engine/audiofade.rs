@@ -58,6 +58,19 @@ pub fn fade_audio(vobus: &mut [FadeVobu], gain: GainFn) {
     }
 }
 
+/// Schaltet einen einzelnen Dolby-Digital- oder MPEG-Tonrahmen stumm; Format und Größe
+/// bleiben. Liefert false, wenn sich der Rahmen nicht sicher lesen lässt.
+pub fn mute_frame(frame: &mut [u8], codec: Codec) -> bool {
+    match codec {
+        Codec::Ac3 => ac3::scale_frame(frame, &[0.0; 6]),
+        Codec::Mpeg => mpa::scale_frame(frame, &[0.0; 3]),
+        Codec::Lpcm => {
+            frame.fill(0);
+            true
+        }
+    }
+}
+
 fn entry_time(pts: u64, t0: f64, s_ptm: u32) -> f64 {
     let mut d = pts as i64 - i64::from(s_ptm);
     const WRAP: i64 = 1 << 33;

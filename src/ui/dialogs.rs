@@ -12,6 +12,7 @@ use egui_phosphor::regular as ic;
 use discslim::dvd::ifo::lang_name;
 use discslim::i18n::Lang;
 use discslim::dvd::model::{fmt_time, Category, Disc};
+use discslim::engine::intro::{CoverIntro, INTRO_MAX_MS, INTRO_MIN_MS};
 use discslim::engine::backup::{self, BackupRequest, Output};
 use discslim::engine::batch::{BatchItem, PlanSource};
 use discslim::engine::plan::{fmt_size, Mode, Plan};
@@ -98,7 +99,7 @@ fn suggest_cover(origin: &Path, target: &Path) -> Option<PathBuf> {
 }
 
 /// Zeile „Titelbild“ für die MKV-Datei: wählen, entfernen, gefundenes Cover übernehmen.
-fn cover_row(ui: &mut Ui, p: &style::Pal, cover: &mut Option<PathBuf>, origin: &Path, target: &Path, start_dir: &Path) {
+fn cover_row(ui: &mut Ui, p: &style::Pal, cover: &mut Option<PathBuf>, intro: &mut Option<CoverIntro>, origin: &Path, target: &Path, start_dir: &Path) {
     let name = |c: &Path| c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -129,6 +130,30 @@ fn cover_row(ui: &mut Ui, p: &style::Pal, cover: &mut Option<PathBuf>, origin: &
                     }
                 }
             }
+        }
+    });
+    if cover.is_none() {
+        return;
+    }
+    // Vorspann: das Titelbild auch im Video selbst zeigen
+    ui.horizontal(|ui| {
+        let mut on = intro.is_some();
+        let tip = tr!(
+            "Setzt das Titelbild als Standbild vor den Film, mit stummem Ton. So ist es in jedem Player zu sehen. Der Vorspann ist ein eigenes Kapitel und lässt sich damit überspringen.",
+            "Puts the cover picture in front of the film as a still, with silent audio. This way it is visible in every player. The intro is a chapter of its own, so it can be skipped."
+        );
+        let r = ui.scope(|ui| style::check(ui, p, &mut on, tr!("Am Anfang des Videos zeigen", "Show at the start of the video")));
+        r.response.on_hover_text(tip);
+        if r.inner {
+            *intro = on.then(CoverIntro::default);
+        }
+        if let Some(i) = intro.as_mut() {
+            let mut secs = i.ms / 1000;
+            if ui.add(egui::DragValue::new(&mut secs).range(INTRO_MIN_MS / 1000..=INTRO_MAX_MS / 1000).speed(0.1).suffix(" s")).changed() {
+                i.ms = secs * 1000;
+            }
+            ui.add_space(8.0);
+            style::check(ui, p, &mut i.fade, tr!("Weich ein- und ausblenden", "Fade in and out"));
         }
     });
 }
@@ -364,7 +389,7 @@ impl App {
             });
 
             if dlg.kind == OutputKind::Mkv {
-                cover_row(ui, &p, &mut self.plan.mkv_cover, &disc.source.origin, Path::new(&dlg.mkv), &start_dir);
+                cover_row(ui, &p, &mut self.plan.mkv_cover, &mut self.plan.mkv_intro, &disc.source.origin, Path::new(&dlg.mkv), &start_dir);
             }
 
             if file_kind {

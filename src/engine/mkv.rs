@@ -334,6 +334,12 @@ fn sequence_header(g: &Gop) -> Vec<u8> {
     d[..gop_at].to_vec()
 }
 
+/// Kommt die Gruppe ohne Bilder davor aus (Bit „closed_gop“ im Gruppenkopf)?
+fn closed_gop(g: &Gop) -> bool {
+    let head = &g.data[..g.pics.first().map_or(0, |p| p.0)];
+    head.windows(8).find(|w| w[..4] == [0, 0, 1, 0xB8]).is_some_and(|w| w[7] & 0x40 != 0)
+}
+
 struct Out {
     w: BufWriter<File>,
     pos: u64,
@@ -358,6 +364,8 @@ pub struct MkvMeta {
     pub palette: Option<[u32; 16]>,
     /// Titelbild (JPEG oder PNG), wird als Anhang „cover“ eingebettet
     pub cover: Option<Vec<u8>>,
+    /// Das Titelbild vor dem Film als Standbild zeigen
+    pub intro: Option<crate::engine::intro::CoverIntro>,
 }
 
 /// Anfang eines Kapitels.
@@ -479,6 +487,41 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
     let sub_track_of = |id: u8| meta.subs.iter().position(|(s, _)| *s == id).map(|k| (k + audio_tracks.len()) as u64 + 2);
     let base = picture_times(first, ft, None).map(|t| t.1).unwrap_or(0);
 
+    // Vorspann aus dem Titelbild: `zero` ist der Anfang der Datei, `base` der des Films
+    let intro = match (&meta.cover, meta.intro) {
+        (Some(c), Some(set)) => Some(crate::engine::intro::build(c, set, &first.data)?),
+        _ => None,
+    };
+    let lead = intro.as_ref().map_or(0, |i| (i.frames as f64 * ft).round() as i64);
+    let zero = base - lead;
+    // Stille je Tonspur: der erste Rahmen des Films, stummgeschaltet, lückenlos davor
+    let silence: Vec<(u64, i64, i64, Vec<u8>)> = probe
+        .audio
+        .iter()
+        .filter(|_| intro.is_some())
+        .filter_map(|a| {
+            let track = audio_track_of(a.src)?;
+            let (data, t) = a.frames.iter().find(|(_, t)| *t >= base)?;
+            let mut data = data.clone();
+            if !crate::engine::audiofade::mute_frame(&mut data, a.codec()) {
+                return None;
+            }
+            let mut dur = a.dur;
+            // LPCM-Rahmen sind sehr kurz: je 20 in einen Block, wie beim Film
+            if matches!(a.kind, AKind::Lpcm { .. }) {
+                let fmt = audio_tracks.iter().find(|(s, _)| *s == a.src).map(|(_, f)| f)?;
+                if let Some((bits, ch)) = fmt.repack {
+                    data = lpcm_to_24(&data, bits, ch);
+                }
+                data = data.repeat(20);
+                dur *= 20;
+            }
+            // So viele Rahmen, wie vor dem Film Platz haben
+            let n = (t.min(&(base + dur)) - zero) / dur;
+            Some((track, t.min(&(base + dur)) - n * dur, dur, data))
+        })
+        .collect();
+
     // 2) Kopf schreiben
     let f = crate::dvd::create_output(dst)?;
     let mut out = Out { w: BufWriter::with_capacity(4 << 20, f), pos: 0 };
@@ -576,9 +619,17 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
         Vec::new()
     } else {
         let mut ed = [uint(0x45BC, 1), uint(0x45DB, 1)].concat();
-        for (k, (t, name)) in chapter_list(chapters, base).iter().enumerate() {
-            let name = name.clone().unwrap_or_else(|| trf!("Kapitel {}", "Chapter {}", k + 1));
-            let display = [text(0x85, &name), text(0x437C, "und")].concat();
+        // Der Vorspann ist ein eigenes Kapitel (so lässt er sich überspringen), zählt aber nicht mit
+        let mut names: Vec<(i64, String)> = chapter_list(chapters, base)
+            .into_iter()
+            .enumerate()
+            .map(|(k, (t, name))| (t + lead, name.unwrap_or_else(|| trf!("Kapitel {}", "Chapter {}", k + 1))))
+            .collect();
+        if lead > 0 {
+            names.insert(0, (0, tr!("Vorspann", "Intro").to_string()));
+        }
+        for (k, (t, name)) in names.iter().enumerate() {
+            let display = [text(0x85, name), text(0x437C, "und")].concat();
             let atom = [
                 uint(0x73C4, k as u64 + 1),
                 uint(0x91, (*t as u64) * 100_000 / 9),
@@ -645,6 +696,34 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
     let mut cues: Vec<(u64, u64)> = Vec::new();
     let mut last_end: Option<i64> = None;
     let mut end_time = 0i64;
+    if let Some(intro) = &intro {
+        let mut done = 0usize;
+        for g in &intro.gops {
+            let at = |n: usize| (n as f64 * ft).round() as i64;
+            let (from, to) = (at(done), at(done + g.pics.len()));
+            let cluster_ms = from / 90;
+            let mut body = uint(0xE7, cluster_ms as u64);
+            for k in 0..g.pics.len() {
+                let a = if k == 0 { 0 } else { g.pics[k].0 };
+                let b = g.pics.get(k + 1).map_or(g.es.len(), |p| p.0);
+                body.extend(block(1, at(done + k) / 90 - cluster_ms, if k == 0 { 0x80 } else { 0 }, &g.es[a..b]));
+            }
+            for (track, start, dur, data) in &silence {
+                let mut t = start - zero;
+                while t < lead {
+                    if t >= from && t < to {
+                        body.extend(block(*track as u8, t / 90 - cluster_ms, 0x80, data));
+                    }
+                    t += dur;
+                }
+            }
+            cues.push((cluster_ms as u64, out.pos - seg_start));
+            out.put(&el(CLUSTER, &body))?;
+            done += g.pics.len();
+        }
+        end_time = lead;
+    }
+    let mut film_begins = intro.is_some();
     let mut pending: VecDeque<(Gop, Vec<i64>, i64, i64)> = VecDeque::new();
     loop {
         let n = f.read(&mut chunk).map_err(|e| e.to_string())?;
@@ -679,12 +758,18 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
             }
             let (g, times, start, end) = pending.pop_front().unwrap();
             let last = eof && pending.is_empty();
-            let cluster_ms = (start - base).max(0) / 90;
+            let cluster_ms = (start - zero).max(0) / 90;
             let mut body = uint(0xE7, cluster_ms as u64);
+            // Angeschnittener Anfang: Bilder, die sich auf die weggelassene Gruppe davor
+            // beziehen, würde ein Player nach dem Vorspann aus dem Titelbild zusammensetzen.
+            let skip_open = std::mem::take(&mut film_begins) && !closed_gop(&g);
             for (k, p) in g.pics.iter().enumerate() {
+                if skip_open && k > 0 && p.2 == 3 && p.1 < g.pics[0].1 {
+                    continue;
+                }
                 let from = if k == 0 { 0 } else { p.0 };
                 let to = g.pics.get(k + 1).map(|q| q.0).unwrap_or(g.data.len());
-                let t = (times[k] - base) / 90;
+                let t = (times[k] - zero) / 90;
                 let flags = if p.2 == 1 { 0x80 } else if p.2 == 3 { 0x01 } else { 0x00 };
                 body.extend(block(1, t - cluster_ms, flags, &g.data[from..to]));
             }
@@ -699,7 +784,7 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
                 // LPCM-Rahmen dauern nur 1/600 s; je 20 lückenlose kommen in einen Block.
                 let mut group: Option<(i64, i64, Vec<u8>, usize)> = None;
                 let emit = |body: &mut Vec<u8>, t: i64, payload: &[u8]| {
-                    let rel = ((t - base) / 90 - cluster_ms).clamp(-32_768, 32_767);
+                    let rel = ((t - zero) / 90 - cluster_ms).clamp(-32_768, 32_767);
                     body.extend(block(track as u8, rel, 0x80, payload));
                 };
                 while let Some((_, t)) = a.frames.front() {
@@ -710,7 +795,7 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
                     if t < base {
                         continue;
                     }
-                    end_time = end_time.max(t + a.dur - base);
+                    end_time = end_time.max(t + a.dur - zero);
                     let payload = match repack {
                         Some((bits, ch)) => lpcm_to_24(&data, bits, ch),
                         None => data,
@@ -746,7 +831,7 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
                     }
                     let (t, spu) = s.done.pop_front().unwrap();
                     let Some(track) = track.filter(|_| t >= base) else { continue };
-                    let rel = ((t - base) / 90 - cluster_ms).clamp(-32_768, 32_767);
+                    let rel = ((t - zero) / 90 - cluster_ms).clamp(-32_768, 32_767);
                     let mut group = block_body(track as u8, rel, 0, &spu);
                     group = el(0xA1, &group);
                     if let Some(ms) = spu_duration_ms(&spu) {
@@ -755,7 +840,7 @@ pub fn remux(src: &Path, dst: &Path, chapters: &[Chapter], meta: &MkvMeta, progr
                     body.extend(el(0xA0, &group));
                 }
             }
-            end_time = end_time.max(end - base);
+            end_time = end_time.max(end - zero);
             cues.push((cluster_ms as u64, out.pos - seg_start));
             out.put(&el(CLUSTER, &body))?;
         }

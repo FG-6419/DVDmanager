@@ -589,7 +589,7 @@ impl AudioStream {
         }
     }
 
-    fn codec(&self) -> Codec {
+    pub(crate) fn codec(&self) -> Codec {
         match self.kind {
             AKind::Mpeg => Codec::Mpeg,
             AKind::Ac3 => Codec::Ac3,

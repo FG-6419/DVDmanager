@@ -49,6 +49,8 @@ pub struct PlanData {
     pub chapters_at_cuts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mkv_cover: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mkv_intro: Option<crate::engine::intro::CoverIntro>,
     /// Nur zum Lesen von Projekten aus 1.0.057, als die Kanal-Kopie noch für alle Titel
     /// galt; steht jetzt in den Einstellungen jedes Titels.
     #[serde(default, skip_serializing)]
@@ -74,6 +76,7 @@ impl From<&Plan> for PlanData {
             default_video: p.default_video,
             chapters_at_cuts: p.chapters_at_cuts,
             mkv_cover: p.mkv_cover.clone(),
+            mkv_intro: p.mkv_intro,
             stereo_fix: Default::default(),
         }
     }
@@ -91,6 +94,7 @@ impl PlanData {
         plan.default_video = self.default_video;
         plan.chapters_at_cuts = self.chapters_at_cuts;
         plan.mkv_cover = self.mkv_cover.clone();
+        plan.mkv_intro = self.mkv_intro;
         if self.stereo_fix.iter().any(|f| f.is_on()) {
             let old = |s: &mut ItemSettings| {
                 if !s.stereo.iter().any(|f| f.is_on()) {

@@ -30,7 +30,7 @@ The program deliberately does not process copy-protected DVDs (CSS).
 
 **Output**
 - DVD folder (VIDEO_TS), ISO image, or straight to a blank disc (via the Windows disc burner).
-- A single VOB file, a plain MPEG-2 file or an MKV file with all audio and subtitle tracks. In the MKV every entry starts a chapter and gives it its name, plus your own markers and the DVD's chapters. A cover picture can be embedded.
+- A single VOB file, a plain MPEG-2 file or an MKV file with all audio and subtitle tracks. In the MKV every entry starts a chapter and gives it its name, plus your own markers and the DVD's chapters. A cover picture can be embedded and shown for a few seconds as an intro.
 - Optionally one file per entry, with a name template; file extensions in upper or lower case.
 - After the export, the output is checked automatically for broken audio frames and time jumps; "Check file" does the same for existing files.
 - Optionally an overview picture (JPG) with thumbnails at an adjustable interval.

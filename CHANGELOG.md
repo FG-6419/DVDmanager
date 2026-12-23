@@ -2,6 +2,11 @@
 
 Jede Version zählt die letzte Stelle hoch. Neueste Version oben.
 
+## 1.0.093 · 2026-12-23 09:24
+
+- MKV-Export: Das Titelbild lässt sich zusätzlich am Anfang des Videos zeigen („Am Anfang des Videos zeigen“, 1 bis 30 Sekunden, auf Wunsch weich ein- und ausgeblendet). So ist es in jedem Player zu sehen. Das Bild wird ganz gezeigt, mittig vor Schwarz; der Ton ist solange stumm, in allen Tonspuren. Der Film selbst wird dafür nicht neu kodiert.
+- Der Vorspann ist ein eigenes Kapitel „Vorspann“ und lässt sich damit überspringen; Kapitelmarken und Untertitel rücken entsprechend nach hinten.
+
 ## 1.0.092 · 2026-12-22 20:27
 
 - Nicht gespeicherte Änderungen werden automatisch gesichert: das erste Mal nach 10 Sekunden, danach höchstens einmal je Minute. Wird das Programm nicht richtig beendet (Absturz, Stromausfall), bietet der nächste Start die Arbeit zum Wiederherstellen an. Beim Speichern und beim normalen Beenden wird die Sicherung gelöscht; die Projektdatei selbst wird nie von allein überschrieben.

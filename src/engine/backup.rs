@@ -1003,11 +1003,15 @@ fn run_vob(disc: &Disc, plan: &Plan, path: &Path, ctx: &mut Ctx, mpeg: Option<Op
     Ok(u64::from(new_pos))
 }
 
-/// Liest das Titelbild für die MKV-Datei und prüft, ob es ein JPEG oder PNG ist.
-fn read_cover(path: &Path) -> Res<Vec<u8>> {
+/// Liest das Titelbild für die MKV-Datei und prüft, ob es ein JPEG oder PNG ist
+/// (mit `decode`: ob es sich für den Vorspann auch wirklich öffnen lässt).
+fn read_cover(path: &Path, decode: bool) -> Res<Vec<u8>> {
     let data = std::fs::read(path).map_err(|e| trf!("Das Titelbild lässt sich nicht lesen: {}: {e}", "The cover picture cannot be read: {}: {e}", path.display()))?;
     if crate::engine::mkv::cover_kind(&data).is_none() {
         return Err(trf!("Das Titelbild {} ist weder JPEG noch PNG.", "The cover picture {} is neither JPEG nor PNG.", path.display()));
+    }
+    if decode {
+        image::load_from_memory(&data).map_err(|e| trf!("Das Titelbild lässt sich nicht lesen: {}: {e}", "The cover picture cannot be read: {}: {e}", path.display()))?;
     }
     Ok(data)
 }
@@ -1174,7 +1178,7 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
         guard_source(disc, &req.output, path)?;
         // Titelbild gleich lesen: fehlt es, soll das nicht erst nach dem langen Export auffallen
         let cover = match req.plan.mkv_cover.as_ref().filter(|_| mkv) {
-            Some(p) => Some(read_cover(p)?),
+            Some(p) => Some(read_cover(p, req.plan.mkv_intro.is_some())?),
             None => None,
         };
         let stream_path = if mkv { path.with_extension("mkv-arbeitsdatei.vob") } else { path.clone() };
@@ -1222,6 +1226,7 @@ fn run_inner(req: &BackupRequest, tx: &Sender<BackupMsg>, cancel: &AtomicBool) -
             };
             let mut meta = mkv_meta(disc, &req.plan);
             meta.cover = cover;
+            meta.intro = req.plan.mkv_intro;
             let res = crate::engine::mkv::remux(&stream_path, path, &chapters, &meta, &mut progress);
             let _ = std::fs::remove_file(&stream_path);
             match res {

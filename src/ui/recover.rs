@@ -123,7 +123,7 @@ impl Recovery {
     fn due_in(&mut self, plan: &Plan) -> Option<Duration> {
         self.dir.as_ref()?;
         let saved = self.saved.get_or_insert_with(|| plan.clone());
-        let same = |a: &Plan| a.same_edits(plan) && a.mkv_cover == plan.mkv_cover;
+        let same = |a: &Plan| a.same_edits(plan) && a.mkv_cover == plan.mkv_cover && a.mkv_intro == plan.mkv_intro;
         if same(saved) {
             self.changed_at = None;
             if self.own.is_some() {

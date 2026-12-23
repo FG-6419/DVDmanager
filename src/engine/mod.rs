@@ -9,6 +9,7 @@ pub mod batch;
 pub mod cut;
 pub mod import;
 pub mod inspect;
+pub mod intro;
 pub mod live;
 pub mod mkv;
 pub mod mkvread;

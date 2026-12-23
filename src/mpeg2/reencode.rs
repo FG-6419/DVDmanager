@@ -10,6 +10,7 @@ use super::requant::write_block;
 use super::tables::*;
 
 /// Neu kodierter Abschnitt: Elementarstrom und Lage jedes Bildes darin.
+#[derive(Clone)]
 pub struct Reencoded {
     pub es: Vec<u8>,
     /// (Beginn des Bildkopfs, Ende der Bilddaten) je Bild, in Anzeigereihenfolge.

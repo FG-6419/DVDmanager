@@ -1855,3 +1855,119 @@ fn probe_video_gaps() {
     println!("Kapitel {ch:?}");
     let _ = std::fs::remove_dir_all(&w);
 }
+
+/// Tonblöcke der ersten Tonspur einer MKV-Datei: (Zeit in ms, Daten).
+fn mkv_audio(path: &Path) -> Vec<(i64, Vec<u8>)> {
+    let d = std::fs::read(path).unwrap();
+    let seg = ebml_children(&d, 0, d.len()).into_iter().find(|e| e.0 == 0x1853_8067).unwrap();
+    let mut out = Vec::new();
+    for c in ebml_children(&d, seg.2, seg.2 + seg.3).into_iter().filter(|e| e.0 == 0x1F43_B675) {
+        let mut t = 0i64;
+        for b in ebml_children(&d, c.2, c.2 + c.3) {
+            match b.0 {
+                0xE7 => t = ebml_uint(&d, b.2, b.3) as i64,
+                0xA3 if d[b.2] == 0x82 => out.push((t + i64::from(i16::from_be_bytes([d[b.2 + 1], d[b.2 + 2]])), d[b.2 + 4..b.2 + b.3].to_vec())),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn orange_cover(dir: &Path) -> PathBuf {
+    let p = dir.join("cover.png");
+    image::RgbImage::from_pixel(260, 366, image::Rgb([230, 120, 20])).save(&p).unwrap();
+    p
+}
+
+/// Titelbild als Vorspann: Bild sichtbar, Ton stumm, der Film folgt unverändert danach.
+#[test]
+fn mkv_cover_intro() {
+    let w = work("vorspann");
+    let src = demo::build_sample(&w, |_| {}).unwrap();
+    let ti = longest_title(&open_analysed(&src));
+    // Einmal ab Titelanfang, einmal mitten im Film am Schlüsselbild geschnitten
+    for (n, start) in [0u64, 7_300].into_iter().enumerate() {
+        let mut plan = Plan::new(NO_TARGET);
+        plan.mode = Mode::Reauthor;
+        let mut e = ReauthorEntry::new(ti, 0, 0, ItemSettings::default());
+        e.cut = Cut { start_ms: Some(start), end_ms: Some(start + 8_000), exact: false, remove: false };
+        e.chapter_marks = Some(vec![start + 4_000]);
+        plan.reauthor.push(e);
+        plan.mkv_cover = Some(orange_cover(&w));
+        let (plain, with) = (w.join(format!("ohne{n}.mkv")), w.join(format!("mit{n}.mkv")));
+        run_backup(open_analysed(&src), plan.clone(), Output::Mkv { path: plain.clone() });
+        plan.mkv_intro = Some(discslim::engine::intro::CoverIntro { ms: 3_000, fade: true });
+        run_backup(open_analysed(&src), plan, Output::Mkv { path: with.clone() });
+
+        let (ch0, v0, _, d0) = check_mkv(&plain);
+        let (ch1, v1, _, d1) = check_mkv(&with);
+        println!("ohne {ch0:?} {v0} {d0}, mit {ch1:?} {v1} {d1}");
+        assert_eq!(ch1[0], 0);
+        assert_eq!(ch1[1..].iter().map(|c| c - 3_000).collect::<Vec<_>>(), ch0, "Kapitel verschoben");
+        assert!((v0 + 75).saturating_sub(v1) <= 2, "{v0} + 75 gegen {v1}");
+        assert!((d1 - d0 - 3_000.0).abs() < 1.0);
+        let bytes = std::fs::read(&with).unwrap();
+        assert!(bytes.windows(8).any(|x| x == b"Vorspann"));
+
+        // Ton: lückenlos, bis zum Film stumm, danach wie ohne Vorspann
+        let (a0, a1) = (mkv_audio(&plain), mkv_audio(&with));
+        assert!(a1[0].0 <= 40, "Ton beginnt erst bei {}", a1[0].0);
+        assert!(a1.windows(2).all(|p| (p[1].0 - p[0].0) <= 45), "Lücke im Ton");
+        let lead = a1.len() - a0.len();
+        assert!(a1[..lead].iter().all(|b| b.1.iter().all(|x| *x == 0)), "Vorspann nicht stumm");
+        assert!(a0.iter().zip(&a1[lead..]).all(|(x, y)| (y.0 - x.0 - 3_000).abs() <= 1 && x.1 == y.1), "Filmton verändert");
+
+        // Wieder öffnen und ansehen
+        let open = |p: &Path| {
+            let mut d = Disc::open(discslim::engine::import::open_source(p, &mut |_, _| true).unwrap()).unwrap();
+            d.analyse(true, &mut |_, _| true).unwrap();
+            d
+        };
+        let (dp, dw) = (open(&plain), open(&with));
+        let c = frame_rgb(&dw, 0, 1_500.0);
+        assert!(c[0] > c[1] * 1.6 && c[1] > c[2] * 2.0, "Titelbild nicht zu sehen: {c:?}");
+        assert!(frame_rgb(&dw, 0, 0.0).iter().all(|v| *v < 6.0), "beginnt nicht schwarz");
+        for ms in [400.0, 3_000.0] {
+            let (x, y) = (frame_rgb(&dp, 0, ms), frame_rgb(&dw, 0, ms + 3_000.0));
+            assert!(x.iter().zip(&y).all(|(a, b)| (a - b).abs() < 3.0), "Film bei {ms}: {x:?} gegen {y:?}");
+        }
+    }
+}
+
+/// Vorspann vor einer echten DVD: PROBE_ISO=Pfad, PROBE_START=ms, PROBE_COVER=Bild,
+/// PROBE_OUT=Zieldatei.
+#[test]
+#[ignore]
+fn probe_intro() {
+    use discslim::engine::audio::{split_frames, Codec, MfDecoder};
+    let Ok(path) = std::env::var("PROBE_ISO") else { return };
+    let start = std::env::var("PROBE_START").ok().and_then(|v| v.parse().ok()).unwrap_or(600_000u64);
+    let out = PathBuf::from(std::env::var("PROBE_OUT").unwrap());
+    let disc = Disc::open(Source::open(Path::new(&path)).unwrap()).unwrap();
+    let ti = longest_title(&disc);
+    let mut plan = Plan::new(NO_TARGET);
+    plan.mode = Mode::Reauthor;
+    let mut e = ReauthorEntry::new(ti, 0, disc.titles[ti].chapters.len() - 1, ItemSettings::default());
+    e.cut = Cut { start_ms: Some(start), end_ms: Some(start + 10_000), exact: false, remove: false };
+    plan.reauthor.push(e);
+    plan.mkv_cover = Some(std::env::var("PROBE_COVER").unwrap().into());
+    plan.mkv_intro = Some(discslim::engine::intro::CoverIntro { ms: 3_000, fade: true });
+    run_backup(disc, plan, Output::Mkv { path: out.clone() });
+    let r = check_mkv(&out);
+    println!("INTRO Kapitel {:?}, {} Bilder, {} ms", r.0, r.1, r.3);
+    let a = mkv_audio(&out);
+    let gap = a.windows(2).map(|p| p[1].0 - p[0].0).max().unwrap();
+    let codec = if a[0].1.starts_with(&[0x0B, 0x77]) { Codec::Ac3 } else { Codec::Mpeg };
+    println!("INTRO Ton {codec:?}, Beginn {} ms, größter Abstand {gap} ms, Rahmen einzeln: {}", a[0].0, a.iter().all(|f| split_frames(&f.1, codec).len() == 1));
+    let mut dec = MfDecoder::new(codec, 2).unwrap();
+    let mut level = vec![0f64; 14];
+    for (t, f) in &a {
+        for (_, pcm) in dec.decode(f, Some(*t as f64)) {
+            let peak = pcm.iter().map(|v| f64::from(v.unsigned_abs())).fold(0.0, f64::max);
+            let k = (*t / 1000).clamp(0, 13) as usize;
+            level[k] = level[k].max(peak);
+        }
+    }
+    println!("INTRO Spitzenpegel je Sekunde: {level:?}");
+}

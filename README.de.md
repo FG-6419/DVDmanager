@@ -30,7 +30,7 @@ Kopiergeschützte DVDs (CSS) verarbeitet das Programm bewusst nicht.
 
 **Ausgabe**
 - DVD-Ordner (VIDEO_TS), ISO-Abbild oder direkt auf Rohling (über den Windows-Brenner).
-- Eine VOB-Datei, eine schlichte MPEG-2-Datei oder eine MKV-Datei mit allen Ton- und Untertitelspuren. In der MKV beginnt jeder Eintrag ein Kapitel und gibt ihm seinen Namen, dazu kommen eigene Marken und die Kapitel der DVD. Auf Wunsch wird ein Titelbild eingebettet.
+- Eine VOB-Datei, eine schlichte MPEG-2-Datei oder eine MKV-Datei mit allen Ton- und Untertitelspuren. In der MKV beginnt jeder Eintrag ein Kapitel und gibt ihm seinen Namen, dazu kommen eigene Marken und die Kapitel der DVD. Auf Wunsch wird ein Titelbild eingebettet und einige Sekunden als Vorspann gezeigt.
 - Auf Wunsch eine eigene Datei je Eintrag, mit Namensvorlage; Dateiendungen wahlweise groß oder klein.
 - Nach dem Export wird die Ausgabe automatisch auf beschädigte Tonrahmen und Zeitsprünge geprüft; vorhandene Dateien lassen sich mit „Datei prüfen“ ebenso untersuchen.
 - Auf Wunsch entsteht ein Übersichtsbild (JPG) mit Vorschaubildern in einstellbarem Abstand.

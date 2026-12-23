@@ -472,6 +472,8 @@ pub struct Plan {
     pub chapters_at_cuts: bool,
     /// Titelbild (JPEG/PNG), das beim MKV-Export in die Datei eingebettet wird
     pub mkv_cover: Option<std::path::PathBuf>,
+    /// Das Titelbild zusätzlich als Vorspann am Anfang des Videos zeigen
+    pub mkv_intro: Option<crate::engine::intro::CoverIntro>,
 }
 
 /// Ton, der nur aus einem Lautsprecher kommt: einen Kanal auf beide Seiten kopieren.
@@ -604,6 +606,7 @@ impl Plan {
             sheet_secs: None,
             chapters_at_cuts: false,
             mkv_cover: None,
+            mkv_intro: None,
         }
     }
 
@@ -628,6 +631,7 @@ impl Plan {
             verify: self.verify,
             sheet_secs: self.sheet_secs,
             mkv_cover: self.mkv_cover.take(),
+            mkv_intro: self.mkv_intro,
             ..from
         };
     }
